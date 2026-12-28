@@ -217,15 +217,18 @@ Build the standalone executable locally:
 
 ### Releasing
 
-Pushing a version tag triggers `.github/workflows/release.yml`, which runs the
-tests, builds `arm64` (macos-14) and `x86_64` (macos-13) single-file
-executables, generates SHA-256 checksums, and publishes them to the GitHub
-Release:
+Releases are built locally (no CI) and uploaded with the GitHub CLI. The
+script runs the tests, builds a single-file executable for the current
+architecture, writes a SHA-256 checksum, and creates or updates the GitHub
+Release for the given version:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+./scripts/release.sh 0.1.0
 ```
+
+On an Apple Silicon Mac this produces and uploads
+`multicast-upgrade-macos-arm64`; run the same script on an Intel Mac to publish
+`multicast-upgrade-macos-x86_64`.
 
 ## Troubleshooting
 
