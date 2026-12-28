@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            label: arm64
+          - runner: macos-15-intel
+            label: x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . pytest pyinstaller
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Build single-file executable
+        run: |
+          pyinstaller \
+            --noconfirm \
+            --clean \
+            --onefile \
+            --name "multicast-upgrade-macos-${{ matrix.label }}" \
+            --paths src \
+            --collect-all scapy \
+            packaging/entrypoint.py
+
+      - name: Verify binary architecture
+        run: |
+          test "$(uname -m)" = "${{ matrix.label }}"
+          file "dist/multicast-upgrade-macos-${{ matrix.label }}"
+
+      - name: Smoke test binary
+        run: |
+          "dist/multicast-upgrade-macos-${{ matrix.label }}" --version
+          "dist/multicast-upgrade-macos-${{ matrix.label }}" --help > /dev/null
+
+      - name: Generate checksum
+        run: |
+          cd dist
+          shasum -a 256 "multicast-upgrade-macos-${{ matrix.label }}" \
+            > "multicast-upgrade-macos-${{ matrix.label }}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.label }}
+          path: |
+            dist/multicast-upgrade-macos-${{ matrix.label }}
+            dist/multicast-upgrade-macos-${{ matrix.label }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l artifacts
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/* \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi
