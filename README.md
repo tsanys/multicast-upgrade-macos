@@ -7,9 +7,10 @@ written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
 
 ## Features
 
-- Windows-style desktop GUI (network interface binding, upgrade package
-  browser, package details, live device table, statistics, start/stop controls
-  and log output).
+- Apple-like macOS desktop GUI (SF system typography, white cards on a light
+  canvas, blue accent controls, native `.app` bundle and drag-to-install DMG)
+  with network interface binding, upgrade package browser, package details,
+  live device table, statistics, start/stop controls and log output.
 - Discover ONUs on a wired Ethernet segment by sending protocol `0x01` status
   queries and parsing protocol `0x02` status replies.
 - Acknowledge every status frame with protocol `0x03` unicast to the ONU.
@@ -35,9 +36,30 @@ written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
 
 ## Install
 
+### macOS app (DMG)
+
+Download `Multicast-Upgrade-Tool-<version>-<arch>.dmg` from the Releases page,
+open it, and drag **Multicast Upgrade Tool** into **Applications**. The app
+bundle includes both the GUI and the command-line interface.
+
+The DMG is built locally (ad-hoc signed, not notarized). If macOS quarantines
+a downloaded copy, right-click the app and choose **Open**, or run:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Multicast Upgrade Tool.app"
+```
+
+To build and install the app from a source checkout:
+
+```sh
+./scripts/build_dmg.sh 0.3.0 --install
+```
+
+The DMG and its `.sha256` checksum are written to `release/`.
+
 ### Prebuilt binary (GitHub Releases)
 
-Download the binary for your Mac (`arm64` or `x86_64`) from the Releases page,
+Download the CLI binary for your Mac (`arm64` or `x86_64`) from the Releases page,
 make it executable, and verify the checksum:
 
 ```sh
@@ -77,6 +99,14 @@ is used below; for a source checkout replace
 `multicast-upgrade-macos-arm64` with `.venv/bin/multicast-upgrade`.
 
 ### Desktop GUI
+
+Launch the installed app from Applications or with:
+
+```sh
+open -a "Multicast Upgrade Tool"
+```
+
+From a terminal / prebuilt CLI binary:
 
 ```sh
 ./multicast-upgrade-macos-arm64          # launches the GUI
@@ -247,6 +277,13 @@ Build the standalone executable locally:
   --paths src --collect-all scapy packaging/entrypoint.py
 ```
 
+Build the macOS `.app` bundle and DMG:
+
+```sh
+./scripts/build_dmg.sh 0.3.0            # builds release/Multicast-Upgrade-Tool-0.3.0-<arch>.dmg
+./scripts/build_dmg.sh 0.3.0 --install  # also installs to /Applications
+```
+
 ### Releasing
 
 Releases are built locally (no CI) and uploaded with the GitHub CLI. The
@@ -255,7 +292,7 @@ architecture, writes a SHA-256 checksum, and creates or updates the GitHub
 Release for the given version:
 
 ```sh
-./scripts/release.sh 0.2.0
+./scripts/release.sh 0.3.0
 ```
 
 On an Apple Silicon Mac this produces and uploads

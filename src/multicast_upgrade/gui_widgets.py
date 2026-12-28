@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -55,84 +56,6 @@ def setup_styles(root: tk.Misc) -> ttk.Style:
     except tk.TclError:
         pass
 
-    base_button = {
-        "font": T.FONT_SMALL_BOLD,
-        "borderwidth": 0,
-        "relief": "flat",
-        "focuscolor": "transparent",
-        "padding": (14, 7),
-    }
-    style.configure(
-        "Primary.TButton",
-        background=T.PRIMARY,
-        foreground="#FFFFFF",
-        **base_button
-    )
-    style.map(
-        "Primary.TButton",
-        background=[
-            ("disabled", "#D3CEEE"),
-            ("active", T.PRIMARY_HOVER),
-            ("pressed", T.PRIMARY_ACTIVE),
-        ],
-        foreground=[("disabled", "#F8F7FD")],
-    )
-    style.configure(
-        "Danger.TButton",
-        background=T.DANGER,
-        foreground="#FFFFFF",
-        **base_button
-    )
-    style.map(
-        "Danger.TButton",
-        background=[
-            ("disabled", "#ECECF2"),
-            ("active", "#E5545A"),
-            ("pressed", "#BE3038"),
-        ],
-        foreground=[("disabled", T.SUBTLE)],
-    )
-    style.configure(
-        "Secondary.TButton",
-        background=T.CARD,
-        foreground=T.TEXT,
-        bordercolor=T.BORDER,
-        lightcolor=T.BORDER,
-        darkcolor=T.BORDER,
-        borderwidth=1,
-        relief="solid",
-        focuscolor="transparent",
-        font=T.FONT_SMALL_BOLD,
-        padding=(11, 6),
-    )
-    style.map(
-        "Secondary.TButton",
-        background=[
-            ("disabled", T.NEUTRAL_SOFT),
-            ("active", T.PRIMARY_SOFT),
-            ("pressed", "#E2DBFA"),
-        ],
-        foreground=[
-            ("disabled", T.SUBTLE),
-            ("active", T.PRIMARY),
-            ("pressed", T.PRIMARY_ACTIVE),
-        ],
-    )
-    style.configure(
-        "Link.TButton",
-        background=T.CARD,
-        foreground=T.PRIMARY,
-        borderwidth=0,
-        relief="flat",
-        focuscolor="transparent",
-        font=T.FONT_TINY,
-        padding=(6, 2),
-    )
-    style.map(
-        "Link.TButton",
-        background=[("active", T.PRIMARY_SOFT), ("pressed", T.PRIMARY_SOFT)],
-        foreground=[("disabled", T.SUBTLE)],
-    )
     style.configure(
         "Card.TCheckbutton",
         background=T.CARD,
@@ -147,7 +70,7 @@ def setup_styles(root: tk.Misc) -> ttk.Style:
         background=[("active", T.CARD)],
         foreground=[
             ("disabled", T.SUBTLE),
-            ("selected", T.PRIMARY_ACTIVE),
+            ("selected", T.TEXT),
         ],
         indicatorcolor=[
             ("disabled", T.NEUTRAL_SOFT),
@@ -157,46 +80,206 @@ def setup_styles(root: tk.Misc) -> ttk.Style:
     )
     style.configure(
         "TCombobox",
-        fieldbackground="#F9F9FD",
+        fieldbackground="#FBFBFD",
         background=T.CARD,
         foreground=T.TEXT,
-        arrowcolor=T.PRIMARY,
+        arrowcolor=T.MUTED,
         bordercolor=T.BORDER,
         lightcolor=T.BORDER,
         darkcolor=T.BORDER,
-        padding=(8, 6),
-        arrowsize=14,
+        padding=(9, 7),
+        arrowsize=13,
         relief="flat",
     )
     style.map(
         "TCombobox",
         fieldbackground=[
             ("disabled", T.NEUTRAL_SOFT),
-            ("readonly", "#F9F9FD"),
+            ("readonly", "#FBFBFD"),
         ],
         foreground=[("disabled", T.SUBTLE), ("readonly", T.TEXT)],
-        arrowcolor=[("disabled", T.SUBTLE)],
-        bordercolor=[("focus", T.PRIMARY), ("hover", "#C9C3E8")],
+        arrowcolor=[("disabled", T.SUBTLE), ("active", T.PRIMARY)],
+        bordercolor=[("focus", T.PRIMARY), ("hover", "#C7C7CC")],
     )
     style.configure(
         "Vertical.TScrollbar",
         troughcolor=T.CARD,
-        background="#D7DAE8",
+        background="#D2D2D7",
         bordercolor=T.CARD,
-        lightcolor="#D7DAE8",
-        darkcolor="#D7DAE8",
-        arrowcolor=T.MUTED,
+        lightcolor="#D2D2D7",
+        darkcolor="#D2D2D7",
+        arrowcolor=T.SUBTLE,
         gripcount=0,
         arrowsize=11,
         width=10,
     )
-    style.map("Vertical.TScrollbar", background=[("active", "#BFC3D8")])
+    style.map("Vertical.TScrollbar", background=[("active", "#B8B8BF")])
     root.option_add("*TCombobox*Listbox.font", T.FONT_SMALL)
     root.option_add("*TCombobox*Listbox.background", T.CARD)
     root.option_add("*TCombobox*Listbox.foreground", T.TEXT)
     root.option_add("*TCombobox*Listbox.selectBackground", T.PRIMARY_SOFT)
-    root.option_add("*TCombobox*Listbox.selectForeground", T.PRIMARY_ACTIVE)
+    root.option_add("*TCombobox*Listbox.selectForeground", T.PRIMARY)
     return style
+
+
+# --------------------------------------------------------------------------
+# Rounded push button drawn on a canvas (Apple-style capsule corners)
+# --------------------------------------------------------------------------
+
+_BUTTON_KINDS: Dict[str, Dict[str, object]] = {
+    "primary": {
+        "fill": T.PRIMARY,
+        "hover": T.PRIMARY_HOVER,
+        "active": T.PRIMARY_ACTIVE,
+        "fg": "#FFFFFF",
+        "outline": T.PRIMARY,
+        "disabled_fill": "#DCDCE1",
+        "disabled_fg": "#A1A1A6",
+        "radius": 8,
+    },
+    "danger": {
+        "fill": T.DANGER,
+        "hover": T.DANGER_HOVER,
+        "active": T.DANGER_ACTIVE,
+        "fg": "#FFFFFF",
+        "outline": T.DANGER,
+        "disabled_fill": "#F2F2F7",
+        "disabled_fg": "#A1A1A6",
+        "radius": 8,
+    },
+    "secondary": {
+        "fill": "#F5F5F7",
+        "hover": "#EBEBF0",
+        "active": "#E2E2E7",
+        "fg": T.TEXT,
+        "outline": "#E0E0E5",
+        "disabled_fill": "#F7F7F9",
+        "disabled_fg": "#B8B8BD",
+        "radius": 8,
+    },
+    "ghost": {
+        "fill": T.CARD,
+        "hover": T.NEUTRAL_SOFT,
+        "active": "#E8E8ED",
+        "fg": T.PRIMARY,
+        "outline": T.CARD,
+        "disabled_fill": T.CARD,
+        "disabled_fg": T.SUBTLE,
+        "radius": 7,
+    },
+}
+
+
+class RoundButton(tk.Canvas):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str,
+        command: Callable[[], None],
+        kind: str = "primary",
+        height: int = 32,
+        pad_x: int = 16,
+        font: Optional[Tuple] = None,
+    ) -> None:
+        self._palette = _BUTTON_KINDS.get(kind, _BUTTON_KINDS["primary"])
+        self._text = text
+        self._command = command
+        self._height = height
+        self._pad_x = pad_x
+        self._font = font or T.FONT_SMALL_BOLD
+        self._enabled = True
+        self._hover = False
+        self._pressed = False
+        measured = tkfont.Font(root=parent, font=self._font).measure(text)
+        width = int(measured + pad_x * 2)
+        try:
+            bg = parent.cget("bg")
+        except tk.TclError:
+            bg = T.CARD
+        super().__init__(
+            parent, width=width, height=height, bg=bg,
+            highlightthickness=0, bd=0, cursor="pointinghand",
+        )
+        self._bg = bg
+        self.bind("<Configure>", self._redraw)
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+
+    def set_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        if not enabled:
+            self._hover = False
+            self._pressed = False
+        self.configure(cursor="pointinghand" if enabled else "arrow")
+        self._redraw()
+
+    def set_text(self, text: str) -> None:
+        if text == self._text:
+            return
+        self._text = text
+        measured = tkfont.Font(root=self, font=self._font).measure(text)
+        self.configure(width=int(measured + self._pad_x * 2))
+        self._redraw()
+
+    def _on_enter(self, _event=None) -> None:
+        if self._enabled:
+            self._hover = True
+            self._redraw()
+
+    def _on_leave(self, _event=None) -> None:
+        self._hover = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _event=None) -> None:
+        if not self._enabled:
+            return
+        self._pressed = True
+        self._redraw()
+
+    def _on_release(self, event) -> None:
+        if not self._enabled or not self._pressed:
+            return
+        self._pressed = False
+        self._redraw()
+        inside = 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height()
+        if inside and self._command is not None:
+            self._command()
+
+    def _redraw(self, _event=None) -> None:
+        self.delete("all")
+        p = self._palette
+        width = max(self.winfo_width(), 2)
+        height = max(self.winfo_height(), 2)
+        if not self._enabled:
+            fill = p["disabled_fill"]
+            fg = p["disabled_fg"]
+            outline = fill
+        elif self._pressed:
+            fill = p["active"]
+            fg = p["fg"]
+            outline = fill
+        elif self._hover:
+            fill = p["hover"]
+            fg = p["fg"]
+            outline = fill
+        else:
+            fill = p["fill"]
+            fg = p["fg"]
+            outline = p["outline"]
+        inset = 1
+        draw_round_rect(
+            self, inset, inset, width - inset, height - inset,
+            float(p["radius"]), fill=fill, outline=outline, width=1,
+        )
+        self.create_text(
+            width / 2, height / 2, text=self._text, fill=fg, font=self._font,
+        )
 
 
 # --------------------------------------------------------------------------
@@ -206,7 +289,7 @@ def setup_styles(root: tk.Misc) -> ttk.Style:
 class HeaderBar(tk.Canvas):
     def __init__(self, parent: tk.Misc, **kwargs) -> None:
         super().__init__(
-            parent, height=78, highlightthickness=0, bd=0, bg=T.HEADER_LEFT, **kwargs
+            parent, height=76, highlightthickness=0, bd=0, bg=T.HEADER_BG, **kwargs
         )
         self._status_text = "Idle"
         self._status_kind = "idle"
@@ -220,62 +303,59 @@ class HeaderBar(tk.Canvas):
     def _redraw(self, _event=None) -> None:
         self.delete("all")
         width = max(self.winfo_width(), 1)
-        height = max(self.winfo_height(), 78)
-        for y in range(0, height, 2):
-            ratio = y / max(1, height - 1)
-            self.create_line(
-                0, y, width, y, fill=blend_colors(T.HEADER_LEFT, T.HEADER_RIGHT, ratio)
-            )
-        # Soft decorative rings on the right.
-        for radius, color in ((120, "#4A35B4"), (78, "#5740C8"), (42, "#6249D4")):
-            cx = width - 110
-            cy = height // 2
-            self.create_oval(
-                cx - radius, cy - radius, cx + radius, cy + radius,
-                outline=color, width=1,
-            )
+        height = max(self.winfo_height(), 76)
+        self.configure(bg=T.HEADER_BG)
+        self.create_rectangle(0, 0, width, height, fill=T.HEADER_BG, outline="")
+        self.create_line(0, height - 1, width, height - 1, fill=T.BORDER)
 
-        # App icon tile
-        draw_round_rect(self, 20, 19, 60, 59, 11, fill="#FFFFFF", outline="")
-        self.create_text(40, 39, text="⇅", fill=T.PRIMARY, font=(T.FONT_FAMILY, 18, "bold"))
-        self.create_text(
-            74, 29, text="Multicast Upgrade Tool", anchor="w",
-            fill="#FFFFFF", font=T.FONT_TITLE,
+        # App icon tile: rounded blue square with the transfer glyph.
+        tile_y = (height - 38) / 2
+        draw_round_rect(
+            self, 20, tile_y, 58, tile_y + 38, 10,
+            fill=T.PRIMARY, outline=T.PRIMARY,
         )
         self.create_text(
-            75, 53,
+            39, height / 2 - 1, text="⇅", fill="#FFFFFF",
+            font=(T.FONT_FAMILY, 18, "bold"),
+        )
+        self.create_text(
+            72, 29, text="Multicast Upgrade Tool", anchor="w",
+            fill=T.TEXT, font=T.FONT_TITLE,
+        )
+        self.create_text(
+            73, 52,
             text="ONU firmware upgrade & factory reset  ·  EtherType 0x88be",
             anchor="w", fill=T.HEADER_SUB, font=T.FONT_SUBTITLE,
         )
 
         palette = {
-            "idle": ("#4B39B4", "#7A66D6", "#E9E4FB", "#B7AEE3"),
-            "scanning": ("#FFFFFF", "", T.PRIMARY, "#3B82F6"),
-            "running": ("#FFFFFF", "", T.PRIMARY, T.PRIMARY),
-            "success": ("#E7F6EC", "", "#1F7A42", T.SUCCESS),
-            "error": ("#FDEBEC", "", T.DANGER, T.DANGER),
+            "idle": (T.CHIP_BG, T.MUTED, T.SUBTLE),
+            "scanning": (T.PRIMARY_SOFT, T.PRIMARY, T.PRIMARY),
+            "running": (T.PRIMARY_SOFT, T.PRIMARY, T.PRIMARY),
+            "success": (T.SUCCESS_SOFT, T.SUCCESS, T.SUCCESS),
+            "error": (T.DANGER_SOFT, T.DANGER, T.DANGER),
         }
-        fill, outline, fg, dot = palette.get(self._status_kind, palette["idle"])
+        fill, fg, dot = palette.get(self._status_kind, palette["idle"])
         text = self._status_text
         pill_h = 28
         pill_y = height // 2
         text_w = max(46, len(text) * 7 + 18)
         pill_w = text_w + 28
-        x2 = width - 22
+        x2 = width - 24
         x1 = x2 - pill_w
         draw_round_rect(
             self, x1, pill_y - pill_h / 2, x2, pill_y + pill_h / 2,
-            pill_h / 2, fill=fill, outline=outline or fill,
+            pill_h / 2, fill=fill, outline=fill,
         )
         self.create_oval(
             x1 + 13, pill_y - 3, x1 + 19, pill_y + 3, fill=dot, outline=""
         )
         self.create_text(
             x1 + 27, pill_y, text=text, anchor="w", fill=fg,
-            font=(T.FONT_FAMILY, 10, "bold"),
+            font=(T.FONT_FAMILY, 12, "bold"),
         )
         self.create_text(
-            x1 - 14, pill_y, text=f"v{__version__}", anchor="e",
+            x1 - 14, pill_y, text=f"Version {__version__}", anchor="e",
             fill=T.HEADER_SUB, font=T.FONT_SMALL,
         )
 
@@ -292,7 +372,7 @@ class Card(tk.Frame):
             highlightcolor=T.BORDER, highlightthickness=1, bd=0, **kwargs
         )
         self.body = tk.Frame(self, bg=T.CARD)
-        self.body.pack(fill="both", expand=True, padx=14, pady=12)
+        self.body.pack(fill="both", expand=True, padx=16, pady=14)
         self.header = tk.Frame(self.body, bg=T.CARD)
         if title:
             self.header.pack(fill="x", pady=(0, 9))
@@ -314,9 +394,8 @@ class Card(tk.Frame):
 class StatTile(tk.Frame):
     def __init__(self, parent: tk.Misc, title: str, accent: str, soft: str) -> None:
         super().__init__(parent, bg=soft, highlightthickness=0)
-        tk.Frame(self, bg=accent, width=3).pack(side="left", fill="y")
         inner = tk.Frame(self, bg=soft)
-        inner.pack(side="left", fill="both", expand=True, padx=9, pady=6)
+        inner.pack(side="left", fill="both", expand=True, padx=12, pady=9)
         self.value_label = tk.Label(
             inner, text="0", bg=soft, fg=accent, font=T.FONT_STAT, anchor="w"
         )
@@ -376,7 +455,7 @@ class ProgressCell(tk.Frame):
         height = max(c.winfo_height(), 18)
         y1 = (height - 12) / 2
         y2 = y1 + 12
-        draw_round_rect(c, 0, y1, width, y2, 6, fill="#E9ECF5", outline="")
+        draw_round_rect(c, 0, y1, width, y2, 6, fill=T.TRACK, outline="")
         fill_w = width * self._fraction
         if fill_w > 0:
             if fill_w < 6:
@@ -501,20 +580,20 @@ class DeviceTable(tk.Frame):
             )
         frame.grid_rowconfigure(0, minsize=40)
 
-        sn_display = T.truncate_middle(T.sanitize_text(device.sn, "Unknown"), 20)
+        sn_display = T.truncate_middle(T.sanitize_text(device.sn, "Unknown"), 14)
         labels = {
             "device": tk.Label(
                 frame, text=sn_display, bg=bg, fg=T.TEXT,
                 font=T.FONT_VALUE_SMALL, anchor="w", padx=10,
             ),
             "sn": tk.Label(
-                frame, text=T.truncate_middle(T.sanitize_text(device.sn, "-"), 22),
+                frame, text=T.truncate_middle(T.sanitize_text(device.sn, "-"), 15),
                 bg=bg, fg=T.TEXT, font=T.FONT_TABLE_SMALL,
                 anchor="w", padx=10,
             ),
             "mac": tk.Label(
                 frame, text=device.mac, bg=bg, fg=T.TEXT,
-                font=T.FONT_MONO_SMALL, anchor="w", padx=10,
+                font=(T.FONT_MONO, 10), anchor="w", padx=10,
             ),
             "blocks": tk.Label(
                 frame, text="0", bg=bg, fg=T.TEXT,
@@ -552,9 +631,9 @@ class DeviceTable(tk.Frame):
             row = self._create_row(device)
         row.device = device
         sn = T.sanitize_text(device.sn, "Unknown")
-        sn_short = T.truncate_middle(sn, 20)
+        sn_short = T.truncate_middle(sn, 14)
         row.cells["device"].configure(text=sn_short)
-        row.cells["sn"].configure(text=T.truncate_middle(T.sanitize_text(device.sn, "-"), 22))
+        row.cells["sn"].configure(text=T.truncate_middle(T.sanitize_text(device.sn, "-"), 15))
         row.cells["mac"].configure(text=device.mac)
         row.cells["blocks"].configure(text=str(device.received_blocks))
 

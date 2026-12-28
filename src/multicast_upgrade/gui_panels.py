@@ -13,13 +13,12 @@ from .gui_theme import (
     ACTIVE_SET, BG, BORDER, CARD, DANGER, DIVIDER, FAILED_SET, FONT_BASE,
     FONT_BASE_BOLD, FONT_CARD_TITLE, FONT_LOG, FONT_MONO_SMALL, FONT_SECTION,
     FONT_SMALL, FONT_SMALL_BOLD, FONT_STAT_LABEL, FONT_TABLE_SMALL, FONT_TINY,
-    FONT_VALUE,
-    FONT_VALUE_SMALL, MUTED, NEUTRAL, NEUTRAL_SOFT, PRIMARY, PRIMARY_ACTIVE,
+    FONT_TINY_BOLD, FONT_VALUE, FONT_VALUE_SMALL, INFO, MUTED, NEUTRAL, NEUTRAL_SOFT, PRIMARY, PRIMARY_ACTIVE,
     PRIMARY_SOFT, SUBTLE, SUCCESS, SUCCESS_SOFT, TEXT, WARNING, WARNING_SOFT,
     format_size, sanitize_text, truncate_middle,
 )
 from .gui_widgets import (
-    Card, DeviceTable, HeaderBar, StatTile, setup_styles,
+    Card, DeviceTable, HeaderBar, RoundButton, StatTile, setup_styles,
 )
 from .protocol import DeviceStatus
 
@@ -72,14 +71,12 @@ class MainView(tk.Frame):
         self.interface_combo.pack(fill="x", ipady=1)
         row = tk.Frame(card.body, bg=CARD)
         row.pack(fill="x", pady=(9, 0))
-        self.btn_bind = ttk.Button(
-            row, text="Bind Interface", style="Primary.TButton",
-            command=self._call("bind"),
+        self.btn_bind = RoundButton(
+            row, "Bind Interface", self._call("bind"), kind="primary", height=32,
         )
         self.btn_bind.pack(side="left")
-        self.btn_refresh = ttk.Button(
-            row, text="Refresh Interface", style="Secondary.TButton",
-            command=self._call("refresh"),
+        self.btn_refresh = RoundButton(
+            row, "Refresh Interface", self._call("refresh"), kind="secondary", height=32,
         )
         self.btn_refresh.pack(side="left", padx=(8, 0))
         self.bound_label = tk.Label(
@@ -94,14 +91,13 @@ class MainView(tk.Frame):
         row = tk.Frame(card.body, bg=CARD)
         row.pack(fill="x")
         self.file_label = tk.Label(
-            row, text="No package selected", bg="#F8F8FC", fg=MUTED,
+            row, text="No package selected", bg="#FBFBFD", fg=MUTED,
             font=FONT_SMALL, anchor="w", padx=9, pady=7, width=22,
             highlightbackground=BORDER, highlightthickness=1,
         )
         self.file_label.pack(side="left", fill="x", expand=True)
-        self.btn_browse = ttk.Button(
-            row, text="Browse...", style="Secondary.TButton",
-            command=self._call("browse"),
+        self.btn_browse = RoundButton(
+            row, "Browse...", self._call("browse"), kind="secondary", height=32, pad_x=14,
         )
         self.btn_browse.pack(side="right", padx=(8, 0))
 
@@ -143,8 +139,8 @@ class MainView(tk.Frame):
         self.stat_tiles: Dict[str, StatTile] = {
             "total": StatTile(grid, "Total Devices", PRIMARY, PRIMARY_SOFT),
             "success": StatTile(grid, "Success", SUCCESS, SUCCESS_SOFT),
-            "failed": StatTile(grid, "Failed", DANGER, "#FDEBEC"),
-            "upgrading": StatTile(grid, "Upgrading", "#2F74D8", "#E8F1FE"),
+            "failed": StatTile(grid, "Failed", DANGER, "#FDECEC"),
+            "upgrading": StatTile(grid, "Upgrading", INFO, "#E8F3FF"),
             "timeout": StatTile(grid, "Timeout", WARNING, WARNING_SOFT),
         }
         self.stat_tiles["total"].grid(row=0, column=0, sticky="nsew", padx=(0, 4), pady=(0, 4))
@@ -200,16 +196,15 @@ class MainView(tk.Frame):
 
         buttons = tk.Frame(top, bg=CARD)
         buttons.pack(side="right")
-        self.btn_start = ttk.Button(
-            buttons, text="Start", style="Primary.TButton",
-            command=self._call("start"),
+        self.btn_start = RoundButton(
+            buttons, "Start", self._call("start"), kind="primary", height=34, pad_x=24,
         )
-        self.btn_start.pack(side="left", ipadx=10)
-        self.btn_stop = ttk.Button(
-            buttons, text="Stop", style="Danger.TButton",
-            command=self._call("stop"), state="disabled",
+        self.btn_start.pack(side="left")
+        self.btn_stop = RoundButton(
+            buttons, "Stop", self._call("stop"), kind="danger", height=34, pad_x=24,
         )
-        self.btn_stop.pack(side="left", padx=(8, 0), ipadx=10)
+        self.btn_stop.set_enabled(False)
+        self.btn_stop.pack(side="left", padx=(8, 0))
 
         info = tk.Frame(card.body, bg=CARD)
         info.pack(fill="x", pady=(9, 0))
@@ -226,20 +221,20 @@ class MainView(tk.Frame):
     def _build_log_card(self) -> None:
         card = Card(self.right, "Log Output")
         card.grid(row=2, column=0, sticky="ew")
-        self.btn_clear_log = ttk.Button(
-            card.header, text="Clear", style="Link.TButton",
-            command=self._call("clear_log"),
+        self.btn_clear_log = RoundButton(
+            card.header, "Clear", self._call("clear_log"), kind="ghost",
+            height=26, pad_x=10, font=FONT_TINY_BOLD,
         )
-        self.btn_clear_log.pack(side="right")
+        self.btn_clear_log.pack(side="right", pady=(0, 2))
         self.log_text = tk.Text(
-            card.body, height=8, wrap="word", bg="#FBFBFE", fg="#3A3F57",
-            font=FONT_LOG, relief="flat", borderwidth=0, padx=8, pady=6,
+            card.body, height=8, wrap="word", bg="#FBFBFD", fg="#3A3A3C",
+            font=FONT_LOG, relief="flat", borderwidth=0, padx=10, pady=8,
             highlightthickness=1, highlightbackground=BORDER,
             highlightcolor=BORDER, state="disabled", cursor="arrow",
         )
         self.log_text.pack(fill="both", expand=True)
         self.log_text.tag_configure("time", foreground=SUBTLE)
-        self.log_text.tag_configure("info", foreground="#3A3F57")
+        self.log_text.tag_configure("info", foreground="#3A3A3C")
         self.log_text.tag_configure("success", foreground=SUCCESS)
         self.log_text.tag_configure("warning", foreground=WARNING)
         self.log_text.tag_configure("error", foreground=DANGER)
@@ -281,19 +276,15 @@ class MainView(tk.Frame):
 
     def set_running(self, running: bool) -> None:
         state = "disabled" if running else "normal"
-        self.btn_start.configure(state=state)
-        self.btn_stop.configure(state="normal" if running else "disabled")
+        self.btn_start.set_enabled(not running)
+        self.btn_stop.set_enabled(running)
         self.interface_combo.configure(state="disabled" if running else "readonly")
-        self.btn_bind.configure(state=state)
-        self.btn_refresh.configure(state=state)
-        self.btn_browse.configure(state=state)
+        self.btn_bind.set_enabled(not running)
+        self.btn_refresh.set_enabled(not running)
+        self.btn_browse.set_enabled(not running)
         self.chk_upgrade.configure(state=state)
         self.chk_reset.configure(state=state)
-        self.btn_clear_log.configure(state="normal")
-        if running:
-            self.btn_stop.state(["!disabled"])
-        else:
-            self.btn_stop.state(["disabled"])
+        self.btn_clear_log.set_enabled(True)
 
     def set_bound(self, text: str, color: str = MUTED) -> None:
         self.bound_label.configure(text=text, fg=color)
