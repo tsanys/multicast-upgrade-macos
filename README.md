@@ -1,12 +1,15 @@
 # multicast-upgrade-macos
 
-Native macOS/Unix command-line implementation of the ONU multicast firmware
-upgrade tool (EtherType `0x88be`). It is a clean-room reimplementation of the
-wire protocol used by the original Windows GUI tool, written in Python with
-[Scapy](https://scapy.net/) over BPF/libpcap.
+Native macOS/Unix desktop and command-line implementation of the ONU
+multicast firmware upgrade tool (EtherType `0x88be`). It is a clean-room
+reimplementation of the wire protocol used by the original Windows GUI tool,
+written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
 
 ## Features
 
+- Windows-style desktop GUI (network interface binding, upgrade package
+  browser, package details, live device table, statistics, start/stop controls
+  and log output).
 - Discover ONUs on a wired Ethernet segment by sending protocol `0x01` status
   queries and parsing protocol `0x02` status replies.
 - Acknowledge every status frame with protocol `0x03` unicast to the ONU.
@@ -22,6 +25,8 @@ wire protocol used by the original Windows GUI tool, written in Python with
 ## Requirements
 
 - macOS 12 or newer (Apple Silicon or Intel), or Linux.
+- Tkinter for the GUI (bundled in the prebuilt binary; on a source checkout
+  install a Python build with Tk support, e.g. `brew install python-tk@3.13`).
 - A **wired Ethernet** interface. Wi-Fi adapters do not carry custom EtherType
   `0x88be` frames; use a built-in Ethernet port, a USB-C/USB Ethernet adapter,
   or a Thunderbolt Ethernet adapter.
@@ -64,9 +69,36 @@ python3 -m venv .venv
 
 ## Usage
 
-Raw Ethernet access is required, so run the commands with `sudo`. The packaged
-binary path is used below; for a source checkout replace
+Raw Ethernet access is required. Running the program without arguments (or
+with the `gui` subcommand) opens the desktop GUI; `list`, `scan`, `upgrade`
+and `reset` remain available as command-line subcommands. On systems where BPF
+access is not already granted, start it with `sudo`. The packaged binary path
+is used below; for a source checkout replace
 `multicast-upgrade-macos-arm64` with `.venv/bin/multicast-upgrade`.
+
+### Desktop GUI
+
+```sh
+./multicast-upgrade-macos-arm64          # launches the GUI
+# or explicitly
+./multicast-upgrade-macos-arm64 gui
+```
+
+1. Select a wired Ethernet interface and click **Bind Interface**. ONUs that
+   answer status queries appear in the **Device Status** table.
+2. Click **Browse...** to load a firmware package. The **Package Details**
+   card shows its name, MD5, size, type and total pieces (1024-byte chunks).
+3. Tick **Upgrade** and/or **Reset to Factory**, then click **Start**.
+   - Upgrade only: packet type `0x04`
+   - Reset only: packet type `0x10`
+   - Both: restore defaults then upgrade, packet type `0x14`
+4. Watch per-device status, progress bar, received blocks, statistics and the
+   log. Click **Stop** when finished; discovery continues so you can start
+   again or bind another interface.
+
+Like the original Windows tool, the GUI keeps retransmitting until you click
+**Stop**. It refuses to start without a bound interface, a selected operation,
+and (for upgrade) a package file.
 
 ### 1. List interfaces
 
@@ -223,7 +255,7 @@ architecture, writes a SHA-256 checksum, and creates or updates the GitHub
 Release for the given version:
 
 ```sh
-./scripts/release.sh 0.1.0
+./scripts/release.sh 0.2.0
 ```
 
 On an Apple Silicon Mac this produces and uploads

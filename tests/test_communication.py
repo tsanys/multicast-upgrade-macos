@@ -205,6 +205,44 @@ def test_start_sending_validates_flags_and_firmware():
         session_upgrade.start_sending(None)
 
 
+def test_set_operation_mode_remaps_existing_statuses():
+    session, events = make_session(restore_flag=True, upgrade_flag=False)
+    session._send_single = lambda dst, payload: True
+    session._handle_packet(make_status_packet(onu_status=5, received_blocks=4))
+    assert events[-1].device.status == DeviceStatus.RESTORE_FACTORY_SUCCESS
+
+    session.set_operation_mode(restore_flag=False, upgrade_flag=True)
+    device = session.devices_snapshot()[0]
+    assert device.status == DeviceStatus.UPGRADE_SUCCESS
+
+    session.set_operation_mode(restore_flag=True, upgrade_flag=False)
+    device = session.devices_snapshot()[0]
+    assert device.status == DeviceStatus.RESTORE_FACTORY_SUCCESS
+
+
+def test_set_operation_mode_preserves_timeout_and_unknown():
+    session, events = make_session(upgrade_flag=True)
+    session._send_single = lambda dst, payload: True
+    session._handle_packet(make_status_packet(onu_status=3))
+    base = session.devices_snapshot()[0].last_seen
+    session.check_timeouts(now=base + 31)
+    assert session.devices_snapshot()[0].status == DeviceStatus.UPGRADE_TIMEOUT
+
+    session.set_operation_mode(restore_flag=True, upgrade_flag=False)
+    assert session.devices_snapshot()[0].status == DeviceStatus.UPGRADE_TIMEOUT
+
+
+def test_reset_devices_clears_state():
+    session, events = make_session(upgrade_flag=True)
+    session._send_single = lambda dst, payload: True
+    session._handle_packet(make_status_packet(onu_status=3))
+    assert session.has_devices()
+    session.reset_devices()
+    assert not session.has_devices()
+    assert session.devices_snapshot() == []
+    assert session.spotted_devices == []
+
+
 def test_batch_size_fallback():
     assert MulticastSession(make_interface(), batch_size=0).batch_size == 20
     assert MulticastSession(make_interface(), batch_size=1000).batch_size == 20

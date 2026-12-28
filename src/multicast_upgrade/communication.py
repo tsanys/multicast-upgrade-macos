@@ -388,6 +388,35 @@ class MulticastSession:
             self._emit_device_event(event)
         return events
 
+    def reset_devices(self) -> None:
+        with self._lock:
+            self.devices.clear()
+            self.spotted_devices.clear()
+
+    def set_operation_mode(self, restore_flag: bool, upgrade_flag: bool) -> None:
+        """Update operation flags and remap existing status labels."""
+        with self._lock:
+            self.restore_default_flag = bool(restore_flag)
+            self.upgrade_flag = bool(upgrade_flag)
+            for device in self.devices.values():
+                if device.onu_status < 0:
+                    continue
+                if device.status == DeviceStatus.UPGRADE_TIMEOUT:
+                    continue
+                device.status = status_from_onu(
+                    device.onu_status, self.upgrade_flag
+                )
+
+    @property
+    def is_discovering(self) -> bool:
+        thread = self._discovery_thread
+        return bool(thread is not None and thread.is_alive())
+
+    @property
+    def is_sending(self) -> bool:
+        thread = self._sender_thread
+        return bool(thread is not None and thread.is_alive())
+
     def devices_snapshot(self) -> List[DeviceState]:
         with self._lock:
             return [replace(device) for device in self.devices.values()]

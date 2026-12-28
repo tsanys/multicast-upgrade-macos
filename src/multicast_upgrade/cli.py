@@ -155,6 +155,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="output JSON"
     )
 
+    sub.add_parser(
+        "gui",
+        help="launch the graphical interface (default when run without arguments)",
+    )
+
     scan_parser = sub.add_parser(
         "scan", help="discover ONUs and show their status"
     )
@@ -571,11 +576,21 @@ def cmd_reset(args: argparse.Namespace, interface: InterfaceInfo) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if not raw_args:
+        from .gui import run_gui
+
+        return run_gui()
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_args)
 
     if args.command == "list":
         return cmd_list(args)
+    if args.command == "gui":
+        from .gui import run_gui
+
+        return run_gui()
 
     _setup_logging(args)
 
