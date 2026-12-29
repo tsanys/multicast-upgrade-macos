@@ -1,16 +1,32 @@
 # multicast-upgrade-macos
 
-Native macOS/Unix desktop and command-line implementation of the ONU
-multicast firmware upgrade tool (EtherType `0x88be`). It is a clean-room
-reimplementation of the wire protocol used by the original Windows GUI tool,
-written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
+Native macOS/Unix implementation of the ONU multicast firmware upgrade tool.
+It covers two wire protocols in one app:
+
+- **Gala v1.3** — UDP multicast (`225.0.0.0:9999`, 1062-byte frames), reverse
+  engineered from `MulticastUpgradeTool.exe` v1.3 (the newer Windows tool).
+- **Legacy 0x88BE** — raw Ethernet (EtherType `0x88be`) discovery, firmware
+  upgrade and factory reset, implemented with [Scapy](https://scapy.net/) over
+  BPF/libpcap.
+
+The desktop app is a native SwiftUI front-end in the Liquid Glass style
+(macOS 26+) backed by a bundled Python protocol engine over JSON-lines IPC. A
+Tkinter GUI remains available from a source checkout via the legacy `gui`
+subcommand, and every protocol feature is scriptable from the CLI.
 
 ## Features
 
-- Apple-like macOS desktop GUI (SF system typography, white cards on a light
-  canvas, blue accent controls, native `.app` bundle and drag-to-install DMG)
-  with network interface binding, upgrade package browser, package details,
-  live device table, statistics, start/stop controls and log output.
+- Native SwiftUI macOS app (`.app` bundle and drag-to-install DMG) with
+  Liquid Glass cards, sidebar navigation, file pickers, live counters and an
+  activity log:
+  - **Gala v1.3** page — adapter/IP picker, BootBase and ImageBin file selection,
+    TX packets / data / wire / completed-pass counters, start/stop.
+  - **Legacy 0x88BE** page — interface binding, upgrade/reset mode toggles,
+    package inspector, live device table, progress and logs.
+- Gala v1.3 sender: 1062-byte UDP frames (`gala` magic, folded 16-bit checksum,
+  per-file sequence reset, BootBase `0x100` / ImageBin `0x200` / optional
+  `0x400` file cycling, 1024-byte payload chunks) multicast to
+  `225.0.0.0:9999` with TTL 2.
 - Discover ONUs on a wired Ethernet segment by sending protocol `0x01` status
   queries and parsing protocol `0x02` status replies.
 - Acknowledge every status frame with protocol `0x03` unicast to the ONU.
@@ -25,14 +41,20 @@ written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
 
 ## Requirements
 
-- macOS 12 or newer (Apple Silicon or Intel), or Linux.
-- Tkinter for the GUI (bundled in the prebuilt binary; on a source checkout
-  install a Python build with Tk support, e.g. `brew install python-tk@3.13`).
-- A **wired Ethernet** interface. Wi-Fi adapters do not carry custom EtherType
-  `0x88be` frames; use a built-in Ethernet port, a USB-C/USB Ethernet adapter,
-  or a Thunderbolt Ethernet adapter.
-- Raw packet access, which on macOS requires `sudo` (or BPF device access, for
-  example Wireshark's ChmodBPF + membership in the `access_bpf` group).
+- macOS 26 or newer for the native SwiftUI app (Apple Silicon or Intel), or
+  macOS 12+ / Linux for the CLI. Building the UI requires Xcode (Swift 6.4+).
+- Python 3.9+ and Scapy for the CLI and backend (bundled inside the app).
+- For **Gala v1.3**: any active interface with an IPv4 address (wired
+  preferred; Wi-Fi works as a multicast source when the network routes
+  multicast). macOS may ask for Local Network permission on first start.
+- For **Legacy 0x88BE**: a **wired Ethernet** interface. Wi-Fi adapters do not
+  carry custom EtherType `0x88be` frames; use a built-in Ethernet port, a
+  USB-C/USB Ethernet adapter, or a Thunderbolt Ethernet adapter.
+- Raw packet access for legacy mode, which on macOS requires `sudo` (or BPF
+  device access, for example Wireshark's ChmodBPF + membership in the
+  `access_bpf` group).
+- The optional Tkinter GUI for source checkouts needs a Python build with Tk
+  support (e.g. `brew install python-tk@3.13`).
 
 ## Install
 
@@ -40,7 +62,8 @@ written in Python with [Scapy](https://scapy.net/) over BPF/libpcap and Tkinter.
 
 Download `Multicast-Upgrade-Tool-<version>-<arch>.dmg` from the Releases page,
 open it, and drag **Multicast Upgrade Tool** into **Applications**. The app
-bundle includes both the GUI and the command-line interface.
+bundle contains the SwiftUI front-end and the bundled Python protocol engine
+(`Contents/Resources/backend`). The same Python package also provides the CLI.
 
 The DMG is built locally (ad-hoc signed, not notarized). If macOS quarantines
 a downloaded copy, right-click the app and choose **Open**, or run:
@@ -52,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/Multicast Upgrade Tool.app"
 To build and install the app from a source checkout:
 
 ```sh
-./scripts/build_dmg.sh 0.3.0 --install
+./scripts/build_dmg.sh 0.4.0 --install
 ```
 
 The DMG and its `.sha256` checksum are written to `release/`.
@@ -98,7 +121,7 @@ access is not already granted, start it with `sudo`. The packaged binary path
 is used below; for a source checkout replace
 `multicast-upgrade-macos-arm64` with `.venv/bin/multicast-upgrade`.
 
-### Desktop GUI
+### Desktop GUI (native SwiftUI app)
 
 Launch the installed app from Applications or with:
 
@@ -106,29 +129,84 @@ Launch the installed app from Applications or with:
 open -a "Multicast Upgrade Tool"
 ```
 
-From a terminal / prebuilt CLI binary:
+The sidebar switches between **Gala v1.3** (⌘1) and **Legacy 0x88BE** (⌘2).
+**Tools → Refresh Interfaces** (⇧⌘R) rescans adapters, **About** shows protocol
+and backend versions, and the footer indicator reports whether the bundled
+backend is ready. The app asks for Local Network permission the first time it
+starts; allow it so multicast and raw Ethernet frames can be sent.
 
-```sh
-./multicast-upgrade-macos-arm64          # launches the GUI
-# or explicitly
-./multicast-upgrade-macos-arm64 gui
-```
+#### Gala v1.3 page
+
+1. Pick a network interface under **Network Interface** (adapters with an IPv4
+   address are listed; wired adapters are preferred). Refresh with the button
+   if you plug in a dock.
+2. Choose a **BootBase File** (`0x100`) and/or an **ImageBin / RAS File**
+   (`0x200`). Sizes are shown next to each selection and can be cleared.
+3. Click **Start**. Packets are sent every 12 ms in the original tool's order:
+   BootBase chunks → ImageBin chunks → repeat, with the sequence number
+   resetting to 0 after each file pass.
+4. Watch **TX Packets**, **Data**, **Wire** and **Files Done** counters plus
+   the current file/type/sequence line. Click **Stop** to end transmission.
+
+The original tool sends to `225.0.0.0:9999` and binds the selected adapter's
+IPv4 on source port 999 with `IP_MULTICAST_TTL=2`. When port 999 cannot be
+bound without privileges (normal on macOS) the Python sender falls back to an
+ephemeral source port; ONUs only care about the destination port.
+
+#### Legacy 0x88BE page
 
 1. Select a wired Ethernet interface and click **Bind Interface**. ONUs that
-   answer status queries appear in the **Device Status** table.
-2. Click **Browse...** to load a firmware package. The **Package Details**
-   card shows its name, MD5, size, type and total pieces (1024-byte chunks).
-3. Tick **Upgrade** and/or **Reset to Factory**, then click **Start**.
+   answer status queries appear in the **Discovered ONUs** table.
+2. Click **Choose Package…** to load a firmware package. The package card shows
+   name, MD5, size, type, version, CRC32 and total pieces (1024-byte chunks).
+3. Toggle **Upgrade Firmware** and/or **Reset to Factory** (before binding),
+   then click **Start**.
    - Upgrade only: packet type `0x04`
    - Reset only: packet type `0x10`
    - Both: restore defaults then upgrade, packet type `0x14`
-4. Watch per-device status, progress bar, received blocks, statistics and the
-   log. Click **Stop** when finished; discovery continues so you can start
-   again or bind another interface.
+4. Watch per-device status, progress, received blocks and the activity log.
+   Click **Stop** when finished; discovery continues so you can start again or
+   bind another interface. **Unbind** releases the BPF socket.
 
-Like the original Windows tool, the GUI keeps retransmitting until you click
-**Stop**. It refuses to start without a bound interface, a selected operation,
-and (for upgrade) a package file.
+Like the original Windows tool, legacy mode keeps retransmitting until you
+click **Stop**. It refuses to start without a bound interface, a selected
+operation, and (for upgrade) a package file.
+
+#### Gala v1.3 from the command line
+
+```sh
+multicast-upgrade gala -i en0 --bootbase boot.bin --imagebin image.bin
+multicast-upgrade gala --local-ip 192.168.1.20 --bootbase boot.bin --duration 30
+multicast-upgrade gala -i en0 --bootbase boot.bin --imagebin image.bin --max-packets 500
+```
+
+Options:
+
+- `-i, --interface NAME` — pick the adapter whose IPv4 address is used, or
+- `--local-ip IP` — bind an explicit local IPv4 address.
+- `--bootbase FILE`, `--imagebin FILE`, `--extra FILE` — file slots for types
+  `0x100`, `0x200` and `0x400` (at least one required).
+- `--interval SECONDS` — delay between datagrams (default `0.012`, matching
+  the 12 ms timer in the Windows tool).
+- `--duration SECONDS` — stop after this many seconds (`0` = until Ctrl-C).
+- `--max-packets N` — stop after N datagrams (`0` = unlimited).
+- `--log FILE`, `-v` — write debug logs / show them on stderr.
+- `serve` — internal JSON-lines IPC backend used by the SwiftUI app.
+
+### Legacy Tkinter GUI (source checkouts)
+
+The original lightweight Tkinter GUI is still available from a source checkout
+when your Python has Tk support:
+
+```sh
+.venv/bin/multicast-upgrade          # launches the Tkinter GUI
+# or explicitly
+.venv/bin/multicast-upgrade gui
+```
+
+It exposes the same legacy 0x88BE workflow: bind a wired interface, browse a
+firmware package, choose Upgrade and/or Reset to Factory, Start/Stop, and watch
+the device table, statistics and log.
 
 ### 1. List interfaces
 
@@ -261,6 +339,27 @@ Firmware metadata shown by the CLI:
 - Size classification: `< 30720` bytes = Preset, `> 4096000` bytes = Firmware,
   otherwise Unknown (same thresholds as the original).
 
+### Gala v1.3
+
+Gala uses UDP multicast to `225.0.0.0:9999` from a socket bound to the selected
+adapter's IPv4 address (requested source port 999, `IP_MULTICAST_TTL=2`). Frames
+are 1062 bytes (`0x426`), all integers big-endian:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| `0x00` | 4 | magic `"gala"` |
+| `0x04` | 2 | folded 16-bit checksum over the actual payload bytes (`(sum & 0xffff) + (sum >> 16)`) |
+| `0x06` | 4 | sequence number per file (starts at 0, resets after each file pass) |
+| `0x0a` | 4 | payload length actually sent (1..1024) |
+| `0x0e` | 4 | full file length |
+| `0x12` | 4 | file type + active mask: `0x101` BootBase only, `0x202` ImageBin only, `0x203` both |
+| `0x16` | 16 | reserved zero bytes |
+| `0x26` | 1024 | payload chunk (zero-padded after the final short chunk) |
+
+Files are sent in cycles at 12 ms per datagram. A short chunk ends a file pass;
+the sender switches to the next selected file and resets the sequence to 0.
+Single-file selections still cycle that file and reset the sequence each pass.
+
 ## Development
 
 ```sh
@@ -277,12 +376,25 @@ Build the standalone executable locally:
   --paths src --collect-all scapy packaging/entrypoint.py
 ```
 
+Run the JSON-lines IPC backend directly (used by the SwiftUI app):
+
+```sh
+.venv/bin/python -m multicast_upgrade.cli serve
+# or the bundled copy inside the app:
+"/Applications/Multicast Upgrade Tool.app/Contents/Resources/backend/multicast-upgrade-backend" serve
+```
+
 Build the macOS `.app` bundle and DMG:
 
 ```sh
-./scripts/build_dmg.sh 0.3.0            # builds release/Multicast-Upgrade-Tool-0.3.0-<arch>.dmg
-./scripts/build_dmg.sh 0.3.0 --install  # also installs to /Applications
+./scripts/build_dmg.sh 0.4.0            # builds release/Multicast-Upgrade-Tool-0.4.0-<arch>.dmg
+./scripts/build_dmg.sh 0.4.0 --install  # also installs to /Applications
 ```
+
+Useful environment overrides: `PYTHON`, `SWIFTC`, `ARCH`, `MIN_MACOS`
+(default `26.0`). The backend is built with PyInstaller (`--onedir`), copied
+to `Contents/Resources/backend`, and the SwiftUI binary is compiled from
+`macapp/*.swift` with `swiftc` for the selected architecture.
 
 ### Releasing
 
@@ -292,7 +404,7 @@ architecture, writes a SHA-256 checksum, and creates or updates the GitHub
 Release for the given version:
 
 ```sh
-./scripts/release.sh 0.3.0
+./scripts/release.sh 0.4.0
 ```
 
 On an Apple Silicon Mac this produces and uploads
@@ -307,8 +419,16 @@ On an Apple Silicon Mac this produces and uploads
   (`list`), the cable is in the ONU's Ethernet port, and the ONU is powered.
   Check with `sudo tcpdump -i en7 -e ether proto 0x88be` that `0x02` frames are
   arriving at your MAC.
-- **Wi-Fi selected** — the CLI prints a warning; custom EtherType frames are
-  not delivered over Wi-Fi. Use a wired adapter.
+- **Wi-Fi selected (legacy 0x88BE)** — the CLI prints a warning; custom
+  EtherType frames are not delivered over Wi-Fi. Use a wired adapter.
+- **Gala fails with `[Errno 65] No route to host`** — macOS local network
+  privacy blocked the app, or the selected adapter has no multicast route.
+  Allow Local Network access for **Multicast Upgrade Tool** in System Settings
+  → Privacy & Security → Local Network, and confirm `route -n get 225.0.0.0`
+  resolves through the chosen adapter. The CLI run from Terminal uses
+  Terminal's existing permission.
+- **Gala source port 999** — binding port 999 requires root on macOS; the app
+  and CLI automatically fall back to an ephemeral source port.
 - **`02:00:00:00:00:00` MAC** — this is why the tool enumerates MAC addresses
   via `networksetup` on macOS instead of relying on `ifconfig`/Scapy.
 

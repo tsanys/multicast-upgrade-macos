@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
@@ -15,6 +16,19 @@ from typing import List, Optional
 from . import __version__
 from .communication import DeviceEvent, DeviceState, MulticastSession
 from .firmware import FirmwareInfo, load_firmware, packet_type_for_flags
+from .gala import (
+    GALA_BOOTBASE,
+    GALA_DEFAULT_INTERVAL,
+    GALA_DESTINATION_PORT,
+    GALA_EXTRA,
+    GALA_FRAME_SIZE,
+    GALA_IMAGEBIN,
+    GALA_MULTICAST_ADDRESS,
+    GALA_MULTICAST_TTL,
+    GALA_SOURCE_PORT,
+    GalaSender,
+    load_gala_file,
+)
 from .interfaces import (
     InterfaceInfo,
     collect_interfaces,
@@ -192,6 +206,77 @@ def build_parser() -> argparse.ArgumentParser:
     _add_interface_argument(reset_parser)
     _add_runtime_arguments(
         reset_parser, duration_default=UPGRADE_DURATION_DEFAULT
+    )
+
+    gala_parser = sub.add_parser(
+        "gala",
+        help="send v1.3 Gala firmware (UDP multicast 225.0.0.0:9999)",
+    )
+    gala_parser.add_argument(
+        "--bootbase",
+        metavar="FILE",
+        help="BootBase image file (file type 0x100)",
+    )
+    gala_parser.add_argument(
+        "--imagebin",
+        metavar="FILE",
+        help="ImageBin / RAS image file (file type 0x200)",
+    )
+    gala_parser.add_argument(
+        "--extra",
+        metavar="FILE",
+        help="optional third slot image (file type 0x400)",
+    )
+    gala_parser.add_argument(
+        "-i",
+        "--interface",
+        metavar="NAME",
+        help="network interface whose IPv4 address is used for the sender",
+    )
+    gala_parser.add_argument(
+        "--local-ip",
+        metavar="IP",
+        help="local IPv4 address to bind and use as multicast source",
+    )
+    gala_parser.add_argument(
+        "--interval",
+        type=_non_negative_float,
+        default=GALA_DEFAULT_INTERVAL,
+        metavar="SECONDS",
+        help=(
+            "delay between datagrams (default: "
+            f"{GALA_DEFAULT_INTERVAL:g} = 12 ms)"
+        ),
+    )
+    gala_parser.add_argument(
+        "--duration",
+        type=_non_negative_float,
+        default=0.0,
+        metavar="SECONDS",
+        help="stop after SECONDS; 0 runs until Ctrl-C (default: 0)",
+    )
+    gala_parser.add_argument(
+        "--max-packets",
+        type=int,
+        default=0,
+        metavar="N",
+        help="stop after N datagrams; 0 means unlimited (default: 0)",
+    )
+    gala_parser.add_argument(
+        "--log",
+        metavar="FILE",
+        help="write debug log to FILE",
+    )
+    gala_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="show debug logs on stderr",
+    )
+
+    sub.add_parser(
+        "serve",
+        help="run the JSON-lines IPC backend used by the SwiftUI app",
     )
     return parser
 
@@ -575,6 +660,160 @@ def cmd_reset(args: argparse.Namespace, interface: InterfaceInfo) -> int:
     return _run_session(session, reporter, args, send_mode=True)
 
 
+class _GalaConsoleReporter:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_print = 0.0
+        self._last_packets = -1
+
+    def print(self, text: str, *, error: bool = False) -> None:
+        stream = sys.stderr if error else sys.stdout
+        with self._lock:
+            print(text, file=stream, flush=True)
+
+    def handle_progress(self, snapshot: dict, *, force: bool = False) -> None:
+        now = time.monotonic()
+        packets = int(snapshot.get("packets", 0) or 0)
+        with self._lock:
+            if not force and packets == self._last_packets:
+                return
+            if not force and now - self._last_print < 1.0:
+                return
+            self._last_print = now
+            self._last_packets = packets
+            packets = packets
+        stamp = datetime.now().strftime("%H:%M:%S")
+        payload_bytes = int(snapshot.get("payload_bytes", 0) or 0)
+        wire_bytes = int(snapshot.get("wire_bytes", 0) or 0)
+        label = snapshot.get("file_label") or "-"
+        sequence = snapshot.get("sequence", 0)
+        completed = snapshot.get("files_completed", 0)
+        line = (
+            f"[{stamp}] TX {packets} packets  "
+            f"{payload_bytes / 1024.0:.1f} KB data / "
+            f"{wire_bytes / 1024.0:.1f} KB wire  "
+            f"file={label} seq={sequence} completed={completed}"
+        )
+        self.print(line)
+
+
+def cmd_gala(args: argparse.Namespace) -> int:
+    _setup_logging(args)
+    files = []
+    for attr, kind in (
+        ("bootbase", GALA_BOOTBASE),
+        ("imagebin", GALA_IMAGEBIN),
+        ("extra", GALA_EXTRA),
+    ):
+        path = getattr(args, attr, None)
+        if path:
+            try:
+                files.append(load_gala_file(kind, path))
+            except (OSError, ValueError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+    if not files:
+        print(
+            "Error: specify at least one file with --bootbase and/or --imagebin.",
+            file=sys.stderr,
+        )
+        return 2
+    interface_name = (args.interface or "").strip()
+    local_ip = (args.local_ip or "").strip()
+    if not local_ip:
+        if not interface_name:
+            print(
+                "Error: specify --interface NAME or --local-ip IP.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            interface = resolve_interface(interface_name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        addresses = interface.ipv4_addresses()
+        if not addresses:
+            print(
+                f"Error: interface {interface_name} has no IPv4 address; "
+                "assign one or pass --local-ip.",
+                file=sys.stderr,
+            )
+            return 2
+        local_ip = addresses[0]
+    try:
+        ipaddress.IPv4Address(local_ip)
+    except ValueError:
+        print(f"Error: invalid local IPv4 address: {local_ip!r}", file=sys.stderr)
+        return 2
+
+    reporter = _GalaConsoleReporter()
+    reporter.print(
+        f"Gala v1.3 : {GALA_MULTICAST_ADDRESS}:{GALA_DESTINATION_PORT} UDP multicast "
+        f"(frame {GALA_FRAME_SIZE} bytes, payload 1024, TTL {GALA_MULTICAST_TTL})"
+    )
+    reporter.print(
+        "Source    : "
+        + (f"{interface_name} " if interface_name else "")
+        + f"local IP {local_ip}, requested port {GALA_SOURCE_PORT}"
+    )
+    reporter.print(
+        "Files     : "
+        + ", ".join(
+            f"{item.kind.label} {item.name} ({item.size} bytes)" for item in files
+        )
+    )
+    sender = GalaSender(
+        files,
+        local_ip=local_ip,
+        interface=interface_name,
+        interval=args.interval,
+        max_packets=args.max_packets,
+        on_progress=lambda snapshot: reporter.handle_progress(snapshot),
+    )
+    try:
+        if not sender.start():
+            print("Error: Gala sender is already running.", file=sys.stderr)
+            return 1
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    reporter.print(
+        f"Sender    : bound to {local_ip}:{sender.source_port} "
+        f"-> {GALA_MULTICAST_ADDRESS}:{GALA_DESTINATION_PORT} "
+        f"(interval {args.interval * 1000.0:.1f} ms). Ctrl-C to stop."
+    )
+    start = time.monotonic()
+    interrupted = False
+    try:
+        while sender.is_running:
+            if sender.error is not None:
+                break
+            now = time.monotonic()
+            if args.duration > 0 and now - start >= args.duration:
+                reporter.print(
+                    f"Duration limit reached ({args.duration:g}s); stopping."
+                )
+                break
+            if args.max_packets and sender.packets >= args.max_packets and not sender.is_running:
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        interrupted = True
+        reporter.print("Interrupted; stopping...")
+    finally:
+        sender.stop(wait=True)
+    snapshot = sender.snapshot()
+    reporter.handle_progress(snapshot, force=True)
+    error = sender.error
+    if error is not None:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    if interrupted:
+        return 130
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if not raw_args:
@@ -591,6 +830,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .gui import run_gui
 
         return run_gui()
+    if args.command == "serve":
+        from .ipc import run_server
+
+        return run_server()
+    if args.command == "gala":
+        return cmd_gala(args)
 
     _setup_logging(args)
 

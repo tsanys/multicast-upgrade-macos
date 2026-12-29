@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Build "Multicast Upgrade Tool.app" and package it into a drag-to-install DMG.
+# Build "Multicast Upgrade Tool.app" (native SwiftUI front-end + Python backend)
+# and package it into a drag-to-install DMG.
 #
 # Usage:
 #   ./scripts/build_dmg.sh [version] [--install]
 #
 # Environment overrides:
 #   PYTHON=/path/to/python   interpreter used for PyInstaller (default: .venv)
+#   SWIFTC=/path/to/swiftc   Swift compiler (default: from active Xcode)
 #   ARCH=arm64|x86_64        artifact architecture label (default: uname -m)
+#   MIN_MACOS=26.0           minimum macOS version for the SwiftUI binary
 #
 # The app bundle is ad-hoc signed, not notarized. When installed locally by this
 # script the quarantine attribute is removed so Gatekeeper does not block it.
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 INSTALL=0
 for arg in "$@"; do
   case "$arg" in
@@ -32,11 +35,13 @@ if [ ! -x "$PYTHON" ]; then
 fi
 
 ARCH="${ARCH:-$(uname -m)}"
+MIN_MACOS="${MIN_MACOS:-26.0}"
 APP_NAME="Multicast Upgrade Tool"
 APP="$ROOT/dist/${APP_NAME}.app"
 ICON="$ROOT/packaging/AppIcon.icns"
 RELEASE_DIR="$ROOT/release"
 DMG="$RELEASE_DIR/Multicast-Upgrade-Tool-${VERSION}-${ARCH}.dmg"
+BACKEND_NAME="multicast-upgrade-backend"
 
 echo "==> Running tests"
 "$PYTHON" -m pytest -q
@@ -57,36 +62,81 @@ if [ ! -f "$ICON" ]; then
   rm -rf "$ICON_TMP"
 fi
 
-echo "==> Building ${APP_NAME}.app (${ARCH})"
+echo "==> Building Python backend (${ARCH})"
 "$PYTHON" -m PyInstaller \
   --noconfirm \
   --clean \
-  --windowed \
   --onedir \
-  --name "$APP_NAME" \
-  --osx-bundle-identifier com.tsanys.multicast-upgrade \
-  --icon "$ICON" \
+  --name "$BACKEND_NAME" \
   --paths src \
   --collect-all scapy \
   packaging/entrypoint.py
 
-if [ ! -d "$APP" ]; then
-  echo "App bundle was not created: $APP" >&2
+BACKEND_DIST="$ROOT/dist/$BACKEND_NAME"
+if [ ! -x "$BACKEND_DIST/$BACKEND_NAME" ]; then
+  echo "Backend executable was not created: $BACKEND_DIST/$BACKEND_NAME" >&2
   exit 1
 fi
+"$BACKEND_DIST/$BACKEND_NAME" --version
 
-echo "==> Updating Info.plist"
-PLIST="$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy \
-  -c "Set :CFBundleShortVersionString ${VERSION}" \
-  -c "Delete :CFBundleVersion" \
-  "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${VERSION}" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$PLIST"
-/usr/libexec/PlistBuddy -c "Delete :LSMinimumSystemVersion" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" "$PLIST"
-/usr/libexec/PlistBuddy -c "Delete :NSRequiresAquaSystemAppearance" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :NSRequiresAquaSystemAppearance bool true" "$PLIST"
+echo "==> Compiling SwiftUI front-end (${ARCH}, macOS ${MIN_MACOS}+)"
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+SWIFTC="${SWIFTC:-$(xcrun --find swiftc)}"
+SWIFT_BIN="$ROOT/dist/MulticastUpgradeUI"
+"$SWIFTC" -O -parse-as-library \
+  -target "${ARCH}-apple-macosx${MIN_MACOS}" \
+  -sdk "$SDK" \
+  -o "$SWIFT_BIN" \
+  macapp/*.swift
+
+echo "==> Assembling ${APP_NAME}.app"
+rm -rf "$APP"
+CONTENTS="$APP/Contents"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+cp "$SWIFT_BIN" "$CONTENTS/MacOS/$APP_NAME"
+chmod +x "$CONTENTS/MacOS/$APP_NAME"
+ditto "$BACKEND_DIST" "$CONTENTS/Resources/backend"
+cp "$ICON" "$CONTENTS/Resources/AppIcon.icns"
+
+cat > "$CONTENTS/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>${APP_NAME}</string>
+	<key>CFBundleExecutable</key>
+	<string>${APP_NAME}</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.tsanys.multicast-upgrade</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>${APP_NAME}</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${VERSION}</string>
+	<key>CFBundleVersion</key>
+	<string>${VERSION}</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>${MIN_MACOS}</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Multicast Upgrade Tool sends firmware upgrade and factory reset frames to ONUs on your local network.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Protocol reverse engineered from MulticastUpgradeTool.exe v1.3 (c) 2020 galachip</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$CONTENTS/Info.plist" >/dev/null
 
 echo "==> Ad-hoc signing"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1

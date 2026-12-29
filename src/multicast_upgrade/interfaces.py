@@ -22,12 +22,19 @@ class InterfaceInfo:
     description: str = ""
     is_wifi: bool = False
     is_up: Optional[bool] = None
+    ipv4s: Tuple[str, ...] = ()
+
+    def ipv4_addresses(self) -> Tuple[str, ...]:
+        if self.ipv4s:
+            return self.ipv4s
+        return (self.ip,) if self.ip else ()
 
     def as_dict(self) -> Dict[str, object]:
         return {
             "name": self.name,
             "mac": self.mac,
             "ip": self.ip,
+            "ipv4s": list(self.ipv4_addresses()),
             "description": self.description,
             "is_wifi": self.is_wifi,
             "is_up": self.is_up,
@@ -83,7 +90,8 @@ def _parse_ifconfig_macos() -> Dict[str, Dict[str, str]]:
         if stripped.startswith("inet "):
             match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", stripped)
             if match:
-                entries[current]["ip"] = match.group(1)
+                entries[current].setdefault("ips", []).append(match.group(1))
+                entries[current]["ip"] = entries[current]["ips"][0]
         elif stripped.startswith("ether "):
             entries[current]["mac"] = stripped.split()[1]
         elif stripped.startswith("status:"):
@@ -127,14 +135,16 @@ def collect_interfaces_macos() -> List[InterfaceInfo]:
         elif "flags=" in details.get("flags", ""):
             flags = details["flags"]
             is_up = "UP" in flags and "inactive" not in flags
+        ips = details.get("ips", [])
         results.append(
             InterfaceInfo(
                 name=name,
                 mac=mac,
-                ip=details.get("ip", ""),
+                ip=ips[0] if ips else "",
                 description=description,
                 is_wifi=is_wifi,
                 is_up=is_up,
+                ipv4s=tuple(ips),
             )
         )
     results.sort(key=lambda item: (item.name[:2], _natural_key(item.name)))

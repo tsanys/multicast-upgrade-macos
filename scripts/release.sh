@@ -3,7 +3,7 @@
 # Usage: ./scripts/release.sh 0.1.0
 set -euo pipefail
 
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.4.0}"
 TAG="v${VERSION#v}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -44,15 +44,19 @@ echo "==> Writing checksum"
   cat "${BIN_NAME}.sha256"
 )
 
+DMG="release/Multicast-Upgrade-Tool-${VERSION}-${ARCH}.dmg"
+ASSETS=("release/${BIN_NAME}" "release/${BIN_NAME}.sha256")
+if [ -f "$DMG" ]; then
+  ASSETS+=("$DMG" "${DMG}.sha256")
+else
+  echo "Note: ${DMG} not found; run ./scripts/build_dmg.sh ${VERSION} to include the app DMG." >&2
+fi
+
 echo "==> Publishing GitHub Release ${TAG}"
 if gh release view "$TAG" >/dev/null 2>&1; then
-  gh release upload "$TAG" "release/${BIN_NAME}" "release/${BIN_NAME}.sha256" --clobber
+  gh release upload "$TAG" "${ASSETS[@]}" --clobber
 else
-  gh release create "$TAG" \
-    "release/${BIN_NAME}" \
-    "release/${BIN_NAME}.sha256" \
-    --title "$TAG" \
-    --generate-notes
+  gh release create "$TAG" "${ASSETS[@]}" --title "$TAG" --generate-notes
 fi
 
 gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[] | {name, size}]}'
