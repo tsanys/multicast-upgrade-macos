@@ -245,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help=(
             "delay between datagrams (default: "
-            f"{GALA_DEFAULT_INTERVAL:g} = 12 ms)"
+            f"{GALA_DEFAULT_INTERVAL:g} = {GALA_DEFAULT_INTERVAL * 1000:.0f} ms)"
         ),
     )
     gala_parser.add_argument(

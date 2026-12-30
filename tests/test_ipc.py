@@ -81,7 +81,7 @@ class FakeGalaSender:
         *,
         local_ip,
         interface="",
-        interval=0.012,
+        interval=0.020,
         logger=None,
         on_progress=None,
         on_state=None,

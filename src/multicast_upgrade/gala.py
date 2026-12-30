@@ -32,6 +32,7 @@ MulticastUpgradeTool.exe (functions 0x444990, 0x446c00, 0x446cc0, 0x4454c0).
 
 from __future__ import annotations
 
+import errno
 import logging
 import socket
 import struct
@@ -59,8 +60,10 @@ GALA_HEADER_STRUCT = struct.Struct(">4sHIIII16s")
 GALA_HEADER_SIZE = GALA_HEADER_STRUCT.size
 GALA_FRAME_SIZE = GALA_HEADER_SIZE + GALA_CHUNK_SIZE
 
-# The original sleeps 12 ms between datagrams (Sleep(12) in handler 0x444990).
-GALA_DEFAULT_INTERVAL = 0.012
+# The Windows tool calls Sleep(12) per datagram (handler 0x444990), but its
+# default 15.6 ms timer granularity plus per-packet UI work yields ~50 datagrams
+# per second in practice (observed field run: 61,152 packets in ~20 minutes).
+GALA_DEFAULT_INTERVAL = 0.020
 
 assert GALA_HEADER_SIZE == 38
 assert GALA_FRAME_SIZE == 1062
@@ -235,6 +238,7 @@ class GalaSender:
         source_port: int = GALA_SOURCE_PORT,
         ttl: int = GALA_MULTICAST_TTL,
         interval: float = GALA_DEFAULT_INTERVAL,
+        retry_delay: float = 0.25,
         max_packets: int = 0,
         logger: Optional[logging.Logger] = None,
         on_progress: Optional[GalaProgressCallback] = None,
@@ -253,6 +257,7 @@ class GalaSender:
         self.source_port = int(source_port)
         self.ttl = int(ttl)
         self.interval = max(0.0, float(interval))
+        self.retry_delay = max(0.01, float(retry_delay))
         self.max_packets = max(0, int(max_packets))
         self.logger = logger or logging.getLogger("multicast_upgrade.gala")
         self.on_progress = on_progress
@@ -276,6 +281,9 @@ class GalaSender:
         self.packets = 0
         self.payload_bytes = 0
         self.files_completed = 0
+        self.send_errors = 0
+        self.retrying = False
+        self.last_send_error = ""
         self.current_type = ordered[0].kind.file_type
         self.sequence = 0
         self._positions: Dict[int, int] = {item.kind.file_type: 0 for item in ordered}
@@ -295,6 +303,56 @@ class GalaSender:
         return ordered
 
     # ------------------------------------------------------------- transport
+    def _resolve_interface_ipv4(self) -> Optional[str]:
+        """Return the interface's current IPv4 address, or ``None`` if absent."""
+        if not self.interface:
+            return None
+        try:
+            from .interfaces import interface_ipv4_addresses
+
+            addresses = interface_ipv4_addresses(self.interface)
+        except Exception:
+            self.logger.debug(
+                "Could not query IPv4 address for %s",
+                self.interface,
+                exc_info=True,
+            )
+            return None
+        if not addresses:
+            return None
+        if self.local_ip in addresses:
+            return self.local_ip
+        return addresses[0]
+
+    def _bind_socket(self, sock: socket.socket) -> None:
+        self.source_port = self.requested_source_port
+        try:
+            sock.bind((self.local_ip, self.source_port))
+            return
+        except PermissionError:
+            if self.source_port == 0:
+                raise
+            # macOS treats ports below 1024 as privileged; the ONU only cares
+            # about the destination port (9999), so fall back to an ephemeral
+            # source port when not running as root.
+            self.logger.warning(
+                "Cannot bind local source port %d without privileges on "
+                "macOS; using an ephemeral port instead.",
+                self.source_port,
+            )
+        except OSError as exc:
+            if exc.errno == errno.EADDRNOTAVAIL or self.source_port == 0:
+                raise
+            # The original port may already be in use by another sender
+            # (e.g. a second instance); retry with an ephemeral port.
+            self.logger.warning(
+                "Local source port %d is unavailable; using an ephemeral "
+                "port instead.",
+                self.source_port,
+            )
+        self.source_port = 0
+        sock.bind((self.local_ip, 0))
+
     def _open_socket(self) -> socket.socket:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
@@ -318,35 +376,20 @@ class GalaSender:
                 self.logger.debug(
                     "Could not set IP_MULTICAST_IF to %s", self.local_ip
                 )
-            self.source_port = self.requested_source_port
-            try:
-                sock.bind((self.local_ip, self.source_port))
-            except PermissionError:
-                if self.source_port == 0:
-                    raise
-                # macOS treats ports below 1024 as privileged; the ONU only
-                # cares about the destination port (9999), so fall back to an
-                # ephemeral source port when not running as root.
-                self.logger.warning(
-                    "Cannot bind local source port %d without privileges on "
-                    "macOS; using an ephemeral port instead.",
-                    self.source_port,
-                )
-                self.source_port = 0
-                sock.bind((self.local_ip, 0))
-            except OSError:
-                if self.source_port == 0:
-                    raise
-                # The original port may already be in use by another sender
-                # (e.g. a second instance); retry with an ephemeral port.
-                self.logger.warning(
-                    "Local source port %d is unavailable; using an ephemeral "
-                    "port instead.",
-                    self.source_port,
-                )
-                self.source_port = 0
-                sock.bind((self.local_ip, 0))
+            self._bind_socket(sock)
             return sock
+        except OSError as exc:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            if exc.errno == errno.EADDRNOTAVAIL:
+                raise OSError(
+                    errno.EADDRNOTAVAIL,
+                    f"Local IPv4 address {self.local_ip} is not assigned to an "
+                    "active interface (ONU LAN link down or adapter IP changed)",
+                ) from exc
+            raise
         except Exception:
             try:
                 sock.close()
@@ -362,9 +405,41 @@ class GalaSender:
             self._stop.clear()
             self._error = None
             self._injected = self._injected_sock is not None
+            self.retrying = False
+            self.last_send_error = ""
             if self._injected_sock is None:
-                self._sock = self._open_socket()
-                self.source_port = self._sock.getsockname()[1]
+                try:
+                    self._sock = self._open_socket()
+                    self.source_port = self._sock.getsockname()[1]
+                except OSError as exc:
+                    # EADDRNOTAVAIL means the cached IPv4 address vanished
+                    # (link flap, DHCP lease change). When an interface was
+                    # given, try the fresh address first and otherwise let
+                    # the worker wait/retry instead of failing Start.
+                    if exc.errno != errno.EADDRNOTAVAIL or not self.interface:
+                        raise
+                    fresh = self._resolve_interface_ipv4()
+                    opened = False
+                    if fresh:
+                        if fresh != self.local_ip:
+                            self.logger.warning(
+                                "Interface %s IPv4 address changed from %s to "
+                                "%s; using %s for Gala sender.",
+                                self.interface,
+                                self.local_ip,
+                                fresh,
+                                fresh,
+                            )
+                        self.local_ip = fresh
+                        try:
+                            self._sock = self._open_socket()
+                            self.source_port = self._sock.getsockname()[1]
+                            opened = True
+                        except OSError as retry_exc:
+                            if retry_exc.errno != errno.EADDRNOTAVAIL:
+                                raise
+                    if not opened:
+                        self._sock = None
             else:
                 self._sock = self._injected_sock
             self._thread = threading.Thread(
@@ -409,6 +484,9 @@ class GalaSender:
             "file_label": current.kind.label if current is not None else "",
             "file_size": current.size if current is not None else 0,
             "elapsed": elapsed,
+            "send_errors": self.send_errors,
+            "retrying": self.retrying,
+            "last_error": self.last_send_error,
             "local_ip": self.local_ip,
             "source_port": self.source_port,
             "destination": f"{self.multicast_address}:{self.destination_port}",
@@ -422,6 +500,86 @@ class GalaSender:
         except Exception:
             self.logger.exception("Gala progress callback failed")
 
+    def _ensure_socket(self) -> bool:
+        """Open the socket for a deferred start; False while the IP is absent."""
+        if self._sock is not None:
+            return True
+        if self._injected or not self.interface:
+            raise RuntimeError("Gala socket is not open")
+        fresh = self._resolve_interface_ipv4()
+        if not fresh:
+            self.last_send_error = (
+                f"Waiting for IPv4 address on {self.interface}"
+            )
+            return False
+        previous_ip = self.local_ip
+        self.local_ip = fresh
+        try:
+            sock = self._open_socket()
+        except OSError as exc:
+            self.local_ip = previous_ip
+            self.last_send_error = str(exc)
+            if exc.errno != errno.EADDRNOTAVAIL:
+                raise
+            return False
+        self._sock = sock
+        self.source_port = sock.getsockname()[1]
+        self.last_send_error = ""
+        if fresh != previous_ip:
+            self.logger.warning(
+                "Interface %s IPv4 address changed from %s to %s; Gala "
+                "sender is now using %s:%d.",
+                self.interface,
+                previous_ip or "(none)",
+                fresh,
+                fresh,
+                self.source_port,
+            )
+        return True
+
+    def _rebind_if_address_changed(self, last_errno: Optional[int]) -> bool:
+        """Recreate the UDP socket after a link flap or DHCP address change."""
+        if self._injected or not self.interface:
+            return False
+        fresh = self._resolve_interface_ipv4()
+        if not fresh:
+            return False
+        if fresh == self.local_ip and last_errno != errno.EADDRNOTAVAIL:
+            return False
+        previous_ip = self.local_ip
+        previous_sock = self._sock
+        self.local_ip = fresh
+        try:
+            new_sock = self._open_socket()
+        except OSError:
+            self.local_ip = previous_ip
+            return False
+        self._sock = new_sock
+        self.source_port = new_sock.getsockname()[1]
+        if previous_sock is not None:
+            try:
+                previous_sock.close()
+            except OSError:
+                pass
+        if fresh != previous_ip:
+            self.logger.warning(
+                "Interface %s IPv4 address changed from %s to %s; Gala "
+                "sender rebound to %s:%d.",
+                self.interface,
+                previous_ip,
+                fresh,
+                fresh,
+                self.source_port,
+            )
+        else:
+            self.logger.info(
+                "Gala sender rebound to %s:%d on %s after an address error.",
+                fresh,
+                self.source_port,
+                self.interface,
+            )
+        return True
+
     def _run(self) -> None:
         self._started_at = time.monotonic()
         self._notify_state(True)
@@ -431,21 +589,61 @@ class GalaSender:
         packets = 0
         payload_bytes = 0
         files_completed = 0
+        send_errors = 0
+        episode_errors = 0
+        retrying = False
         last_emit = 0.0
+        last_rebind_check = 0.0
         current_kind = self.files_by_type[current_type].kind
-        self.logger.info(
-            "Gala sender started on %s (local %s:%d -> %s:%d, TTL %d, files: %s, mask 0x%x)",
-            self.interface or "interface",
-            self.local_ip,
-            self.source_port,
-            self.multicast_address,
-            self.destination_port,
-            self.ttl,
-            ", ".join(f"{item.kind.label} ({item.size} bytes)" for item in self.files),
-            self.mask,
-        )
+        if self._sock is None and not self._injected:
+            self.logger.info(
+                "Gala sender starting on %s (waiting for an IPv4 address; "
+                "destination %s:%d, TTL %d, files: %s, mask 0x%x)",
+                self.interface or "interface",
+                self.multicast_address,
+                self.destination_port,
+                self.ttl,
+                ", ".join(
+                    f"{item.kind.label} ({item.size} bytes)" for item in self.files
+                ),
+                self.mask,
+            )
+        else:
+            self.logger.info(
+                "Gala sender started on %s (local %s:%d -> %s:%d, TTL %d, files: %s, mask 0x%x)",
+                self.interface or "interface",
+                self.local_ip,
+                self.source_port,
+                self.multicast_address,
+                self.destination_port,
+                self.ttl,
+                ", ".join(
+                    f"{item.kind.label} ({item.size} bytes)" for item in self.files
+                ),
+                self.mask,
+            )
         try:
             while not self._stop.is_set():
+                if self._sock is None:
+                    if not self._ensure_socket():
+                        send_errors += 1
+                        episode_errors += 1
+                        self.send_errors = send_errors
+                        if not retrying:
+                            retrying = True
+                            self.retrying = True
+                            self.logger.warning(
+                                "Interface %s is not available yet (%s); "
+                                "waiting for an IPv4 address and retrying "
+                                "every %.2f s.",
+                                self.interface,
+                                self.last_send_error,
+                                self.retry_delay,
+                            )
+                            self._emit_progress()
+                        if self._stop.wait(self.retry_delay):
+                            break
+                        continue
                 if self.interval > 0 and self._stop.wait(self.interval):
                     break
                 if self.max_packets and packets >= self.max_packets:
@@ -462,9 +660,56 @@ class GalaSender:
                 )
                 if self._sock is None:
                     raise RuntimeError("Gala socket is not open")
-                self._sock.sendto(
-                    frame, (self.multicast_address, self.destination_port)
-                )
+                try:
+                    self._sock.sendto(
+                        frame, (self.multicast_address, self.destination_port)
+                    )
+                except OSError as exc:
+                    # Like the original tool (SendTo(-1) rewinds and retries),
+                    # transient link/address failures do not abort the sender.
+                    send_errors += 1
+                    episode_errors += 1
+                    self.send_errors = send_errors
+                    self.last_send_error = str(exc)
+                    if not retrying:
+                        retrying = True
+                        self.retrying = True
+                        self.logger.warning(
+                            "Gala send error: %s; retrying every %.2f s until "
+                            "the interface is available",
+                            exc,
+                            self.retry_delay,
+                        )
+                        self._emit_progress()
+                    now = time.monotonic()
+                    if (
+                        not self._injected
+                        and self.interface
+                        and now - last_rebind_check >= 2.0
+                    ):
+                        last_rebind_check = now
+                        try:
+                            self._rebind_if_address_changed(
+                                getattr(exc, "errno", None)
+                            )
+                        except Exception:
+                            self.logger.debug(
+                                "Could not rebind Gala sender",
+                                exc_info=True,
+                            )
+                    if self._stop.wait(self.retry_delay):
+                        break
+                    continue
+                if retrying:
+                    retrying = False
+                    self.retrying = False
+                    self.last_send_error = ""
+                    self.logger.info(
+                        "Gala sender resumed after %d failed send attempt(s)",
+                        episode_errors,
+                    )
+                    episode_errors = 0
+                    self._emit_progress()
                 packets += 1
                 payload_bytes += len(payload)
                 sequence = (sequence + 1) & 0xFFFFFFFF
@@ -490,6 +735,7 @@ class GalaSender:
                 self.packets = packets
                 self.payload_bytes = payload_bytes
                 self.files_completed = files_completed
+                self.send_errors = send_errors
                 self.sequence = sequence
                 self.current_type = current_type
                 self._positions = positions
@@ -514,6 +760,8 @@ class GalaSender:
             self.packets = packets
             self.payload_bytes = payload_bytes
             self.files_completed = files_completed
+            self.send_errors = send_errors
+            self.retrying = False
             self.sequence = sequence
             self.current_type = current_type
             self._positions = positions

@@ -19,6 +19,13 @@ struct GalaView: View {
                         action: { model.retryBackend() }
                     )
                 }
+                if model.galaRunning && model.gala.retrying {
+                    InlineNotice(
+                        text: "Interface link or address is temporarily unavailable\(model.gala.lastError.isEmpty ? "" : " (\(model.gala.lastError))"). Retrying every 0.25 s \u{2014} the sender resumes automatically when the LAN link and IP return.",
+                        color: Palette.amber,
+                        icon: "exclamationmark.triangle.fill"
+                    )
+                }
                 if let message = model.galaError {
                     InlineNotice(text: message)
                 }
@@ -69,10 +76,11 @@ struct GalaView: View {
                     .foregroundStyle(Palette.textSecondary)
             }
             Spacer(minLength: 12)
+            let retrying = model.galaRunning && model.gala.retrying
             StatusPill(
-                text: model.galaRunning ? "Transmitting" : "Idle",
-                color: model.galaRunning ? Palette.green : Palette.textSecondary,
-                icon: model.galaRunning ? "waveform.path.ecg" : "pause.circle",
+                text: retrying ? "Waiting for link" : (model.galaRunning ? "Transmitting" : "Idle"),
+                color: retrying ? Palette.amber : (model.galaRunning ? Palette.green : Palette.textSecondary),
+                icon: retrying ? "exclamationmark.triangle.fill" : (model.galaRunning ? "waveform.path.ecg" : "pause.circle"),
                 compact: false
             )
         }
@@ -123,7 +131,10 @@ struct GalaView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 22)
-                    Picker("", selection: $model.galaNetworkID) {
+                    Picker("", selection: Binding(
+                        get: { model.galaNetworkID },
+                        set: { model.selectGalaNetwork($0) }
+                    )) {
                         ForEach(options) { option in
                             Text("\(option.interfaceName) · \(option.ip) · \(option.interfaceKind)")
                                 .tag(option.id)
@@ -166,7 +177,7 @@ struct GalaView: View {
                 InfoChip(icon: "number", text: "port 9999")
                 InfoChip(icon: "shippingbox", text: "frame 1062 B")
                 InfoChip(icon: "square.stack.3d.up", text: "payload 1024 B")
-                InfoChip(icon: "timer", text: "12 ms interval")
+                InfoChip(icon: "timer", text: model.galaIntervalLabel)
                 InfoChip(icon: "point.3.connected.trianglepath.dotted", text: "TTL 2")
             }
         }
@@ -203,7 +214,7 @@ struct GalaView: View {
                 onChoose: { imagebinPickerShown = true },
                 onClear: { model.clearGalaFile(kind: "imagebin") }
             )
-            Text("At most one short chunk ends each file pass; the sender then cycles to the next selected file and resets the sequence number to 0.")
+            Text("Select BootBase and/or ImageBin. For the AR auto-reset image, choose it as ImageBin / RAS File only. Each pass ends with one short chunk; the sender then cycles the file and resets the sequence number to 0.")
                 .font(.system(size: 10.5, weight: .medium, design: .rounded))
                 .foregroundStyle(Palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

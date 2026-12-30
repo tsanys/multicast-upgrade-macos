@@ -15,7 +15,7 @@
 # script the quarantine attribute is removed so Gatekeeper does not block it.
 set -euo pipefail
 
-VERSION="0.4.0"
+VERSION="0.4.1"
 INSTALL=0
 for arg in "$@"; do
   case "$arg" in

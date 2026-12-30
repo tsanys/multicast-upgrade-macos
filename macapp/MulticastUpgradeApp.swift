@@ -11,6 +11,11 @@ struct MulticastUpgradeApp: App {
                 .task {
                     model.start()
                 }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        model.appDidBecomeActive()
+                    }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)

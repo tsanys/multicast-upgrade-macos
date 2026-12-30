@@ -101,6 +101,32 @@ def _parse_ifconfig_macos() -> Dict[str, Dict[str, str]]:
     return entries
 
 
+def interface_ipv4_addresses(name: str) -> Tuple[str, ...]:
+    """Return the IPv4 addresses currently assigned to one interface.
+
+    Used by the Gala sender while waiting for a flapping link or a DHCP lease,
+    so it runs a single lightweight ``ifconfig <name>`` query instead of full
+    interface enumeration.
+    """
+    if not name:
+        return ()
+    if sys.platform == "darwin":
+        output = _run_command(["ifconfig", name])
+        addresses: List[str] = []
+        for line in output.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("inet "):
+                continue
+            match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", stripped)
+            if match:
+                addresses.append(match.group(1))
+        return tuple(addresses)
+    if sys.platform.startswith("linux"):
+        output = _run_command(["ip", "-4", "-o", "addr", "show", "dev", name])
+        return tuple(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", output))
+    return ()
+
+
 def _accepts_interface_name(name: str) -> bool:
     return name.startswith("en") or name.startswith("eth") or name.startswith("usb")
 

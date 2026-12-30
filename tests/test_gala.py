@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import socket
 import struct
 import time
@@ -11,6 +12,7 @@ import pytest
 from multicast_upgrade.gala import (
     GALA_BOOTBASE,
     GALA_CHUNK_SIZE,
+    GALA_DEFAULT_INTERVAL,
     GALA_DESTINATION_PORT,
     GALA_EXTRA,
     GALA_FRAME_SIZE,
@@ -42,6 +44,7 @@ def test_constants_match_reverse_engineering():
     assert GALA_MULTICAST_ADDRESS == "225.0.0.0"
     assert GALA_DESTINATION_PORT == 9999
     assert GALA_SOURCE_PORT == 999
+    assert GALA_DEFAULT_INTERVAL == 0.020
     assert GALA_MULTICAST_TTL == 2
     assert GALA_CHUNK_SIZE == 1024
     assert GALA_HEADER_SIZE == 38
@@ -230,10 +233,55 @@ def test_sender_single_file_repeats_and_resets_sequence():
     assert sender.mask == 1
 
 
-def test_sender_reports_send_errors():
+def test_sender_retries_transient_send_errors():
+    class FlakySocket:
+        def __init__(self, failures):
+            self.failures = list(failures)
+            self.sent = []
+
+        def sendto(self, data, addr):
+            if self.failures:
+                error = self.failures.pop(0)
+                if error is not None:
+                    raise error
+            self.sent.append((bytes(data), addr))
+            return len(data)
+
+    errors = []
+    states = []
+    item = GalaFile(GALA_IMAGEBIN, "/tmp/image.img", b"I" * 10)
+    flaky = FlakySocket([OSError(49, "Can't assign requested address"), None, OSError("link down")])
+    sender = GalaSender(
+        [item],
+        local_ip="192.0.2.10",
+        interval=0.0,
+        retry_delay=0.01,
+        max_packets=2,
+        sock=flaky,
+        on_error=errors.append,
+        on_state=states.append,
+    )
+    sender.start()
+    assert wait_until(lambda: not sender.is_running)
+    assert errors == []
+    assert sender.error is None
+    assert states == [True, False]
+    parsed = [parse_gala_frame(data) for data, _ in flaky.sent]
+    assert [(p.file_type_mask, p.sequence, p.payload) for p in parsed] == [
+        (0x202, 0, b"I" * 10),
+        (0x202, 0, b"I" * 10),
+    ]
+    snap = sender.snapshot()
+    assert snap["packets"] == 2
+    assert snap["send_errors"] == 2
+    assert snap["retrying"] is False
+    assert snap["last_error"] == ""
+
+
+def test_sender_can_stop_while_retrying():
     class BrokenSocket:
         def sendto(self, data, addr):
-            raise OSError("network is down")
+            raise OSError(49, "Can't assign requested address")
 
     errors = []
     states = []
@@ -242,16 +290,22 @@ def test_sender_reports_send_errors():
         [item],
         local_ip="192.0.2.10",
         interval=0.0,
+        retry_delay=0.02,
         sock=BrokenSocket(),
         on_error=errors.append,
         on_state=states.append,
     )
     sender.start()
+    assert wait_until(lambda: sender.retrying)
+    assert sender.snapshot()["retrying"] is True
+    assert errors == []
+    sender.stop(wait=True)
     assert wait_until(lambda: not sender.is_running)
-    assert len(errors) == 1
-    assert isinstance(errors[0], OSError)
+    assert errors == []
+    assert sender.error is None
     assert states == [True, False]
-    assert isinstance(sender.error, OSError)
+    assert sender.snapshot()["send_errors"] >= 1
+    assert sender.snapshot()["retrying"] is False
 
 
 def test_sender_requires_enabled_file():
@@ -330,3 +384,135 @@ def test_sender_rebind_falls_back_to_ephemeral_source_port(monkeypatch):
     finally:
         sender.stop()
         receiver.close()
+
+class BoundFakeSocket:
+    def __init__(self, port=999, fail_first=False):
+        self.port = port
+        self.fail_first = fail_first
+        self.sent = []
+        self.closed = False
+
+    def getsockname(self):
+        return ("192.0.2.10", self.port)
+
+    def sendto(self, data, addr):
+        if self.fail_first:
+            self.fail_first = False
+            raise OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
+        self.sent.append((bytes(data), addr))
+        return len(data)
+
+    def close(self):
+        self.closed = True
+
+
+def test_sender_start_refreshes_stale_interface_ip(monkeypatch):
+    item = GalaFile(GALA_BOOTBASE, "/tmp/boot.bin", b"x" * 10)
+    sender = GalaSender(
+        [item],
+        local_ip="192.0.2.10",
+        interface="en7",
+        interval=0.0,
+        max_packets=1,
+    )
+    fake = BoundFakeSocket()
+    calls = {"open": 0}
+
+    def fake_open(self):
+        calls["open"] += 1
+        if calls["open"] == 1:
+            raise OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
+        return fake
+
+    monkeypatch.setattr(GalaSender, "_open_socket", fake_open)
+    monkeypatch.setattr(
+        GalaSender, "_resolve_interface_ipv4", lambda self: "192.0.2.55"
+    )
+    assert sender.start() is True
+    assert wait_until(lambda: not sender.is_running)
+    assert sender.local_ip == "192.0.2.55"
+    assert len(fake.sent) == 1
+    assert sender.error is None
+    assert sender.snapshot()["packets"] == 1
+    assert fake.closed is True
+
+
+def test_sender_start_waits_for_missing_interface_ip(monkeypatch):
+    item = GalaFile(GALA_BOOTBASE, "/tmp/boot.bin", b"y" * 10)
+    sender = GalaSender(
+        [item],
+        local_ip="192.0.2.10",
+        interface="en7",
+        interval=0.0,
+        retry_delay=0.01,
+        max_packets=1,
+    )
+    state = {"address": None}
+    fake = BoundFakeSocket(fail_first=False)
+
+    def fake_open(self):
+        if not state["address"]:
+            raise OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
+        return fake
+
+    monkeypatch.setattr(GalaSender, "_open_socket", fake_open)
+    monkeypatch.setattr(
+        GalaSender, "_resolve_interface_ipv4", lambda self: state["address"]
+    )
+    # Start must not raise while the ONU LAN link has no IPv4 yet.
+    assert sender.start() is True
+    assert wait_until(lambda: sender.retrying)
+    assert sender.snapshot()["retrying"] is True
+    time.sleep(0.025)
+    assert fake.sent == []
+    state["address"] = "192.168.50.20"
+    assert wait_until(lambda: not sender.is_running)
+    assert sender.error is None
+    assert sender.local_ip == "192.168.50.20"
+    assert sender.retrying is False
+    assert len(fake.sent) == 1
+    assert parse_gala_frame(fake.sent[0][0]).payload == b"y" * 10
+    assert sender.snapshot()["send_errors"] >= 1
+
+
+def test_sender_rebinds_when_interface_ip_changes_mid_run(monkeypatch):
+    item = GalaFile(GALA_BOOTBASE, "/tmp/boot.bin", b"z" * 10)
+    sender = GalaSender(
+        [item],
+        local_ip="192.0.2.10",
+        interface="en7",
+        interval=0.0,
+        retry_delay=0.01,
+        max_packets=1,
+    )
+    first = BoundFakeSocket(port=999, fail_first=True)
+    second = BoundFakeSocket(port=9999)
+    sockets = [first, second]
+    state = {"current": "192.0.2.10"}
+
+    def fake_open(self):
+        return sockets.pop(0)
+
+    def fake_resolve(self):
+        return state["current"]
+
+    monkeypatch.setattr(GalaSender, "_open_socket", fake_open)
+    monkeypatch.setattr(GalaSender, "_resolve_interface_ipv4", fake_resolve)
+
+    # Simulate DHCP handing out a new address after the first send error.
+    original_rebind = sender._rebind_if_address_changed
+
+    def rebind_hook(last_errno):
+        state["current"] = "192.0.2.77"
+        return original_rebind(last_errno)
+
+    monkeypatch.setattr(sender, "_rebind_if_address_changed", rebind_hook)
+    assert sender.start() is True
+    assert wait_until(lambda: not sender.is_running)
+    assert sender.error is None
+    assert sender.local_ip == "192.0.2.77"
+    assert first.closed is True
+    assert second.closed is True
+    assert len(second.sent) == 1
+    assert sender.snapshot()["packets"] == 1
+    assert sender.snapshot()["send_errors"] == 1

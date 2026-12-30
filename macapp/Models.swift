@@ -176,6 +176,9 @@ struct GalaSnapshot: Equatable {
     var fileLabel = ""
     var fileSize = 0
     var elapsed = 0.0
+    var sendErrors = 0
+    var retrying = false
+    var lastError = ""
     var localIP = ""
     var sourcePort = 0
     var destination = "225.0.0.0:9999"
@@ -195,6 +198,9 @@ struct GalaSnapshot: Equatable {
         if dict["file_label"] != nil { fileLabel = dict.str("file_label", fileLabel) }
         if dict["file_size"] != nil { fileSize = dict.int("file_size", fileSize) }
         if dict["elapsed"] != nil { elapsed = dict.double("elapsed", elapsed) }
+        if dict["send_errors"] != nil { sendErrors = dict.int("send_errors", sendErrors) }
+        if dict["retrying"] != nil { retrying = dict.bool("retrying", retrying) }
+        if dict["last_error"] != nil { lastError = dict.str("last_error", lastError) }
         if dict["local_ip"] != nil { localIP = dict.str("local_ip", localIP) }
         if dict["source_port"] != nil { sourcePort = dict.int("source_port", sourcePort) }
         if dict["destination"] != nil { destination = dict.str("destination", destination) }

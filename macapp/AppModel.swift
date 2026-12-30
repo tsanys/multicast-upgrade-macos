@@ -18,10 +18,12 @@ final class AppModel: ObservableObject {
     @Published var gala = GalaSnapshot()
     @Published var galaRunning = false
     @Published var galaNetworkID = ""
+    @Published var galaNetworkAuto = true
     @Published var galaBootbase: SelectedFile?
     @Published var galaImagebin: SelectedFile?
     @Published var galaError: String?
-    let galaInterval = 0.012
+    let galaInterval = 0.020
+    var galaIntervalLabel: String { String(format: "%.0f ms interval", galaInterval * 1000) }
 
     // Legacy 0x88BE
     @Published var legacyState = LegacyState()
@@ -174,17 +176,32 @@ final class AppModel: ObservableObject {
         return score
     }
 
+    func selectGalaNetwork(_ id: String) {
+        guard id != galaNetworkID else { return }
+        galaNetworkID = id
+        galaNetworkAuto = false
+    }
+
+    func appDidBecomeActive() {
+        guard backendReady, !galaRunning, !legacyState.sending, !legacyBinding else { return }
+        refreshInterfaces()
+    }
+
+    private func preferredGalaOption(_ options: [NetworkOption]) -> NetworkOption? {
+        options.sorted { lhs, rhs in
+            let lhsUp = interfaces.first { $0.name == lhs.interfaceName }?.linkUp ?? true
+            let rhsUp = interfaces.first { $0.name == rhs.interfaceName }?.linkUp ?? true
+            if lhsUp != rhsUp { return lhsUp && !rhsUp }
+            if lhs.isWifi != rhs.isWifi { return !lhs.isWifi }
+            return lhs.title < rhs.title
+        }.first
+    }
+
     private func reconcileSelections() {
         let options = networkOptions
-        if !options.contains(where: { $0.id == galaNetworkID }) {
-            let preferred = options.sorted { lhs, rhs in
-                let lhsUp = interfaces.first { $0.name == lhs.interfaceName }?.linkUp ?? true
-                let rhsUp = interfaces.first { $0.name == rhs.interfaceName }?.linkUp ?? true
-                if lhsUp != rhsUp { return lhsUp && !rhsUp }
-                if lhs.isWifi != rhs.isWifi { return !lhs.isWifi }
-                return lhs.title < rhs.title
-            }.first
-            galaNetworkID = preferred?.id ?? ""
+        let currentValid = options.contains(where: { $0.id == galaNetworkID })
+        if !galaRunning && (galaNetworkAuto || !currentValid) {
+            galaNetworkID = preferredGalaOption(options)?.id ?? ""
         }
         if legacyState.bound, let boundName = legacyState.interface?.name {
             legacySelectedInterface = boundName
@@ -274,6 +291,8 @@ final class AppModel: ObservableObject {
                     message: "Gala start failed: \(error.localizedDescription)",
                     scope: "gala"
                 )
+                // The cached interface/IP may be stale after a link flap.
+                self.refreshInterfaces()
             }
         }
     }

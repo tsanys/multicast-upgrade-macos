@@ -5,7 +5,7 @@ struct AboutView: View {
     let onClose: () -> Void
 
     private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.1"
     }
 
     var body: some View {

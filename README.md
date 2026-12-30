@@ -75,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/Multicast Upgrade Tool.app"
 To build and install the app from a source checkout:
 
 ```sh
-./scripts/build_dmg.sh 0.4.0 --install
+./scripts/build_dmg.sh 0.4.1 --install
 ```
 
 The DMG and its `.sha256` checksum are written to `release/`.
@@ -142,11 +142,19 @@ starts; allow it so multicast and raw Ethernet frames can be sent.
    if you plug in a dock.
 2. Choose a **BootBase File** (`0x100`) and/or an **ImageBin / RAS File**
    (`0x200`). Sizes are shown next to each selection and can be cleared.
-3. Click **Start**. Packets are sent every 12 ms in the original tool's order:
+3. Click **Start**. Packets are sent every 20 ms (≈50 datagrams/s, matching
+   the original's observed field pacing) in the original tool's order:
    BootBase chunks → ImageBin chunks → repeat, with the sequence number
-   resetting to 0 after each file pass.
+   resetting to 0 after each file pass. For the **AR (auto-reset)** image
+   workflow, leave BootBase empty and select the image only as
+   **ImageBin / RAS File**.
 4. Watch **TX Packets**, **Data**, **Wire** and **Files Done** counters plus
    the current file/type/sequence line. Click **Stop** to end transmission.
+   If the LAN link or interface IPv4 address briefly disappears — even right
+   when you click **Start** — the status changes to **Waiting for link** and the
+   sender retries every 0.25 s without skipping a chunk or resetting the
+   sequence until the interface returns. If DHCP assigns a different address
+   after a flap, the sender rebinds its socket to the new IPv4 automatically.
 
 The original tool sends to `225.0.0.0:9999` and binds the selected adapter's
 IPv4 on source port 999 with `IP_MULTICAST_TTL=2`. When port 999 cannot be
@@ -186,8 +194,9 @@ Options:
 - `--local-ip IP` — bind an explicit local IPv4 address.
 - `--bootbase FILE`, `--imagebin FILE`, `--extra FILE` — file slots for types
   `0x100`, `0x200` and `0x400` (at least one required).
-- `--interval SECONDS` — delay between datagrams (default `0.012`, matching
-  the 12 ms timer in the Windows tool).
+- `--interval SECONDS` — delay between datagrams (default `0.020`; ≈50
+  datagrams/s, matching the ≈20 min / 61k packets observed with the Windows
+  tool's `Sleep(12)` under its 15.6 ms timer granularity).
 - `--duration SECONDS` — stop after this many seconds (`0` = until Ctrl-C).
 - `--max-packets N` — stop after N datagrams (`0` = unlimited).
 - `--log FILE`, `-v` — write debug logs / show them on stderr.
@@ -356,7 +365,8 @@ are 1062 bytes (`0x426`), all integers big-endian:
 | `0x16` | 16 | reserved zero bytes |
 | `0x26` | 1024 | payload chunk (zero-padded after the final short chunk) |
 
-Files are sent in cycles at 12 ms per datagram. A short chunk ends a file pass;
+Files are sent in cycles at 20 ms per datagram (≈50 packets/s). A short chunk
+ends a file pass;
 the sender switches to the next selected file and resets the sequence to 0.
 Single-file selections still cycle that file and reset the sequence each pass.
 
@@ -387,8 +397,8 @@ Run the JSON-lines IPC backend directly (used by the SwiftUI app):
 Build the macOS `.app` bundle and DMG:
 
 ```sh
-./scripts/build_dmg.sh 0.4.0            # builds release/Multicast-Upgrade-Tool-0.4.0-<arch>.dmg
-./scripts/build_dmg.sh 0.4.0 --install  # also installs to /Applications
+./scripts/build_dmg.sh 0.4.1            # builds release/Multicast-Upgrade-Tool-0.4.1-<arch>.dmg
+./scripts/build_dmg.sh 0.4.1 --install  # also installs to /Applications
 ```
 
 Useful environment overrides: `PYTHON`, `SWIFTC`, `ARCH`, `MIN_MACOS`
@@ -404,7 +414,7 @@ architecture, writes a SHA-256 checksum, and creates or updates the GitHub
 Release for the given version:
 
 ```sh
-./scripts/release.sh 0.4.0
+./scripts/release.sh 0.4.1
 ```
 
 On an Apple Silicon Mac this produces and uploads
@@ -421,12 +431,23 @@ On an Apple Silicon Mac this produces and uploads
   arriving at your MAC.
 - **Wi-Fi selected (legacy 0x88BE)** — the CLI prints a warning; custom
   EtherType frames are not delivered over Wi-Fi. Use a wired adapter.
-- **Gala fails with `[Errno 65] No route to host`** — macOS local network
+- **Gala reports `[Errno 65] No route to host`** — macOS local network
   privacy blocked the app, or the selected adapter has no multicast route.
   Allow Local Network access for **Multicast Upgrade Tool** in System Settings
   → Privacy & Security → Local Network, and confirm `route -n get 225.0.0.0`
   resolves through the chosen adapter. The CLI run from Terminal uses
   Terminal's existing permission.
+- **Gala reports `[Errno 49] Can't assign requested address` or the LAN link
+  flaps** — the selected interface lost its IPv4 address or carrier. Start no
+  longer fails with `Errno 49`: when the adapter has no IPv4 yet, the sender
+  enters **Waiting for link**, refreshes the address, and binds the socket as
+  soon as the link returns. During a flap it pauses and retries every 0.25 s,
+  resuming the exact same chunk without resetting the sequence; if DHCP assigns
+  a new IPv4 it rebinds automatically (the original Windows tool also rewinds
+  and retries on `SendTo` failure, keeping its already-open socket alive). If
+  it happens repeatedly, check the USB Ethernet adapter, cable, and ONU power;
+  on this test Mac the USB LAN link cycled roughly every 8 s while the ONU was
+  in its hung state.
 - **Gala source port 999** — binding port 999 requires root on macOS; the app
   and CLI automatically fall back to an ephemeral source port.
 - **`02:00:00:00:00:00` MAC** — this is why the tool enumerates MAC addresses

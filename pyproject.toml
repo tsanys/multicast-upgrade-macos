@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "multicast-upgrade-macos"
-version = "0.4.0"
+version = "0.4.1"
 description = "macOS/Unix app and CLI for ONU multicast firmware upgrade (Gala v1.3 UDP multicast and legacy EtherType 0x88be)"
 readme = "README.md"
 requires-python = ">=3.9"
