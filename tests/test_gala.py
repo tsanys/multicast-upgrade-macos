@@ -349,8 +349,44 @@ def test_sender_real_udp_transport():
         receiver.close()
 
 
-def test_sender_rebind_falls_back_to_ephemeral_source_port(monkeypatch):
-    """When the privileged source port 999 cannot be bound, fall back to 0."""
+def test_sender_prefers_wildcard_bind_to_keep_source_port_999(monkeypatch):
+    """macOS denies IP:999 but allows 0.0.0.0:999; keep port 999 that way."""
+    import multicast_upgrade.gala as gala_module
+
+    attempts = []
+
+    class FakeBoundSocket:
+        def __init__(self, *args, **kwargs):
+            self.bound = None
+
+        def setsockopt(self, *args):
+            return None
+
+        def bind(self, address):
+            attempts.append(address)
+            if address[1] == 999 and address[0] != "0.0.0.0":
+                raise PermissionError("low port on a specific IP requires root")
+            self.bound = address
+
+        def getsockname(self):
+            return self.bound
+
+        def close(self):
+            return None
+
+    fake = FakeBoundSocket()
+    monkeypatch.setattr(gala_module.socket, "socket", lambda *a, **k: fake)
+    item = GalaFile(GALA_BOOTBASE, "/tmp/boot.bin", b"x")
+    sender = GalaSender([item], local_ip="127.0.0.1", interval=0.0, max_packets=1)
+    sock = sender._open_socket()
+    assert sock is fake
+    assert attempts == [("127.0.0.1", 999), ("0.0.0.0", 999)]
+    assert sender.source_port == 999
+    assert fake.bound == ("0.0.0.0", 999)
+
+
+def test_sender_falls_back_to_ephemeral_when_wildcard_port_denied(monkeypatch):
+    """When both specific and wildcard port 999 binds are denied, use 0."""
     item = GalaFile(GALA_BOOTBASE, "/tmp/boot.bin", b"x")
     sender = GalaSender([item], local_ip="127.0.0.1", interval=0.0, max_packets=1)
     attempts = []
@@ -361,7 +397,7 @@ def test_sender_rebind_falls_back_to_ephemeral_source_port(monkeypatch):
         sender.destination_port = receiver.getsockname()[1]
         sender.multicast_address = "127.0.0.1"
 
-        # Simulate EACCES for port 999 by wrapping bind on this instance only.
+        # Simulate EACCES for every bind on port 999 by wrapping bind.
         import multicast_upgrade.gala as gala_module
 
         real_socket = gala_module.socket.socket
@@ -375,12 +411,14 @@ def test_sender_rebind_falls_back_to_ephemeral_source_port(monkeypatch):
 
         monkeypatch.setattr(gala_module.socket, "socket", BindDeniedSocket)
         sender.start()
-        frame, _ = receiver.recvfrom(2048)
+        frame, addr = receiver.recvfrom(2048)
         assert wait_until(lambda: not sender.is_running)
         assert len(frame) == GALA_FRAME_SIZE
         assert attempts[0] == ("127.0.0.1", 999)
-        assert attempts[1] == ("127.0.0.1", 0)
+        assert attempts[1] == ("0.0.0.0", 999)
+        assert attempts[2] == ("127.0.0.1", 0)
         assert sender.source_port != 999
+        assert addr[1] == sender.source_port
     finally:
         sender.stop()
         receiver.close()

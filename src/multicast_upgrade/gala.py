@@ -332,14 +332,31 @@ class GalaSender:
         except PermissionError:
             if self.source_port == 0:
                 raise
-            # macOS treats ports below 1024 as privileged; the ONU only cares
-            # about the destination port (9999), so fall back to an ephemeral
-            # source port when not running as root.
+            # macOS denies binding a specific unicast IP on a privileged port
+            # (<1024), but allows binding the wildcard address on the same
+            # port. IP_MULTICAST_IF already pins the egress interface, so the
+            # wildcard bind still sends from the selected adapter's IPv4 and
+            # keeps source port 999 exactly like the Windows tool.
+            try:
+                sock.bind(("0.0.0.0", self.source_port))
+                self.logger.debug(
+                    "Bound wildcard source port %d for %s via IP_MULTICAST_IF.",
+                    self.source_port,
+                    self.local_ip,
+                )
+                return
+            except OSError:
+                pass
             self.logger.warning(
-                "Cannot bind local source port %d without privileges on "
-                "macOS; using an ephemeral port instead.",
+                "Cannot bind local source port %d on %s without privileges on "
+                "macOS (wildcard fallback also failed); using an ephemeral "
+                "port instead.",
                 self.source_port,
+                self.local_ip,
             )
+            self.source_port = 0
+            sock.bind((self.local_ip, 0))
+            return
         except OSError as exc:
             if exc.errno == errno.EADDRNOTAVAIL or self.source_port == 0:
                 raise
@@ -350,8 +367,8 @@ class GalaSender:
                 "port instead.",
                 self.source_port,
             )
-        self.source_port = 0
-        sock.bind((self.local_ip, 0))
+            self.source_port = 0
+            sock.bind((self.local_ip, 0))
 
     def _open_socket(self) -> socket.socket:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)

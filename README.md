@@ -75,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/Multicast Upgrade Tool.app"
 To build and install the app from a source checkout:
 
 ```sh
-./scripts/build_dmg.sh 0.4.1 --install
+./scripts/build_dmg.sh 0.4.2 --install
 ```
 
 The DMG and its `.sha256` checksum are written to `release/`.
@@ -157,9 +157,12 @@ starts; allow it so multicast and raw Ethernet frames can be sent.
    after a flap, the sender rebinds its socket to the new IPv4 automatically.
 
 The original tool sends to `225.0.0.0:9999` and binds the selected adapter's
-IPv4 on source port 999 with `IP_MULTICAST_TTL=2`. When port 999 cannot be
-bound without privileges (normal on macOS) the Python sender falls back to an
-ephemeral source port; ONUs only care about the destination port.
+IPv4 on source port 999 with `IP_MULTICAST_TTL=2`. macOS denies binding a
+specific unicast IP on a privileged port without root, so the sender next
+tries the wildcard address `0.0.0.0:999` while `IP_MULTICAST_IF` pins the
+selected adapter — this keeps the wire source port at **999** with the selected
+adapter's IPv4, matching the Windows tool. Only if that also fails does it use
+an ephemeral source port.
 
 #### Legacy 0x88BE page
 
@@ -397,8 +400,8 @@ Run the JSON-lines IPC backend directly (used by the SwiftUI app):
 Build the macOS `.app` bundle and DMG:
 
 ```sh
-./scripts/build_dmg.sh 0.4.1            # builds release/Multicast-Upgrade-Tool-0.4.1-<arch>.dmg
-./scripts/build_dmg.sh 0.4.1 --install  # also installs to /Applications
+./scripts/build_dmg.sh 0.4.2            # builds release/Multicast-Upgrade-Tool-0.4.2-<arch>.dmg
+./scripts/build_dmg.sh 0.4.2 --install  # also installs to /Applications
 ```
 
 Useful environment overrides: `PYTHON`, `SWIFTC`, `ARCH`, `MIN_MACOS`
@@ -414,7 +417,7 @@ architecture, writes a SHA-256 checksum, and creates or updates the GitHub
 Release for the given version:
 
 ```sh
-./scripts/release.sh 0.4.1
+./scripts/release.sh 0.4.2
 ```
 
 On an Apple Silicon Mac this produces and uploads
@@ -448,8 +451,11 @@ On an Apple Silicon Mac this produces and uploads
   it happens repeatedly, check the USB Ethernet adapter, cable, and ONU power;
   on this test Mac the USB LAN link cycled roughly every 8 s while the ONU was
   in its hung state.
-- **Gala source port 999** — binding port 999 requires root on macOS; the app
-  and CLI automatically fall back to an ephemeral source port.
+- **Gala source port 999** — macOS refuses `selected-IP:999` without root, so
+  the sender binds `0.0.0.0:999` and uses `IP_MULTICAST_IF` to keep the selected
+  adapter as the source IP; the UDP source port remains 999 like the Windows
+  tool. If even the wildcard bind is unavailable, it falls back to an ephemeral
+  source port.
 - **`02:00:00:00:00:00` MAC** — this is why the tool enumerates MAC addresses
   via `networksetup` on macOS instead of relying on `ifconfig`/Scapy.
 
